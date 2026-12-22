@@ -125,8 +125,12 @@ enum WAV {
     }
 }
 
-#if canImport(OnnxRuntimeBindings)
+#if canImport(onnxruntime_objc) || canImport(OnnxRuntimeBindings)
+#if canImport(onnxruntime_objc)
+import onnxruntime_objc
+#else
 import OnnxRuntimeBindings
+#endif
 
 // MARK: - ONNX pipeline
 

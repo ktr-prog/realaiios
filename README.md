@@ -17,7 +17,7 @@ Swift-/UIKit-Port von „Real AI (text)“ (Oblivionburn) mit neuer Logik:
 ## Mindestversion
 
 **iOS 12.0** (iPhone 5s … iPhone 8 … ). Kein SwiftUI/Combine/async-await, nur UIKit + GCD.
-Supertonic läuft nur, wenn ONNX Runtime 1.16.x auf iOS 12 gelinkt werden kann – sonst baut der Workflow
+Supertonic läuft nur, wenn ONNX Runtime 1.16.x (CocoaPods `onnxruntime-objc`) auf iOS 12 gelinkt werden kann – sonst baut der Workflow
 automatisch eine Version nur mit Systemstimme (siehe `tools/build.sh`). In den Einstellungen steht, was aktiv ist.
 
 ## IPA bauen (ohne Mac)

@@ -3,6 +3,9 @@ build/
 Payload/
 *.ipa
 build-*.log
-project-noort.yml
+
 RealAI/Info.plist
 .DS_Store
+Pods/
+Podfile.lock
+*.xcworkspace
