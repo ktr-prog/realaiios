@@ -33,7 +33,8 @@ targets:
         CFBundleDisplayName: Real AI
         CFBundleShortVersionString: "2.0"
         UILaunchStoryboardName: LaunchScreen
-        UIUserInterfaceStyle: Light
+        UIUserInterfaceStyle: Dark
+        UIStatusBarStyle: UIStatusBarStyleLightContent
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         ITSAppUsesNonExemptEncryption: false

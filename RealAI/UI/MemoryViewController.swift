@@ -1,10 +1,9 @@
 import UIKit
 
-/// Shows every remembered sentence with its rating. Tap = rate or delete.
+/// Shows every remembered sentence with the rating it got as an AI reply. Tap or swipe = delete.
 final class MemoryViewController: UITableViewController {
 
     private let store = SentenceStore.shared
-    private let engine = ChatEngine.shared
     private var items: [Sentence] = []
     private let sortControl = UISegmentedControl(items: ["Beste", "Neueste", "Schlechteste"])
 
@@ -24,6 +23,12 @@ final class MemoryViewController: UITableViewController {
         navigationItem.titleView = sortControl
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 64
+        Theme.style(tableView)
+    }
+
+    override func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
+        Theme.styleHeaderFooter(view)
+        (view as? UITableViewHeaderFooterView)?.backgroundView?.backgroundColor = Theme.background
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -48,7 +53,7 @@ final class MemoryViewController: UITableViewController {
 
         if items.isEmpty {
             let label = UILabel()
-            label.text = "Noch nichts gespeichert.\nSchreib im Chat ganze Sätze."
+            label.text = "Noch nichts gespeichert.\nSchreib im Chat etwas."
             label.numberOfLines = 0
             label.textAlignment = .center
             label.textColor = Theme.secondary
@@ -73,6 +78,7 @@ final class MemoryViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         let s = items[indexPath.row]
+        Theme.style(cell)
         cell.textLabel?.numberOfLines = 0
         cell.textLabel?.text = s.text
         cell.detailTextLabel?.numberOfLines = 0
@@ -80,7 +86,7 @@ final class MemoryViewController: UITableViewController {
         var detail = "Bewertung \(sign)\(s.score)  (👍 \(s.up)  👎 \(s.down))  ·  \(s.uses)× benutzt"
         if s.score <= Tuning.muteBelow {
             detail += "  ·  stummgeschaltet"
-            cell.detailTextLabel?.textColor = UIColor.red
+            cell.detailTextLabel?.textColor = Theme.destructive
         } else {
             cell.detailTextLabel?.textColor = Theme.secondary
         }
@@ -93,14 +99,6 @@ final class MemoryViewController: UITableViewController {
         tableView.deselectRow(at: indexPath, animated: true)
         let s = items[indexPath.row]
         let sheet = UIAlertController(title: nil, message: s.text, preferredStyle: .alert)
-        sheet.addAction(UIAlertAction(title: "👍 Hochstimmen", style: .default) { [weak self] _ in
-            self?.engine.rate(sentenceID: s.id, up: true)
-            self?.reload()
-        })
-        sheet.addAction(UIAlertAction(title: "👎 Runterstimmen", style: .default) { [weak self] _ in
-            self?.engine.rate(sentenceID: s.id, up: false)
-            self?.reload()
-        })
         sheet.addAction(UIAlertAction(title: "Löschen", style: .destructive) { [weak self] _ in
             self?.store.remove(s.id)
             self?.reload()

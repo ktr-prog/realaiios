@@ -37,9 +37,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
         if log.messages.isEmpty {
             appendMessage(ChatMessage(kind: .note,
-                                      text: "Schreib mir ganze Sätze (mindestens 3 Wörter, am Ende . ! oder ?). " +
-                                            "Nur solche Sätze merke ich mir. Mit 👍 und 👎 unter jeder Blase bewertest du jeden Satz einzeln – " +
-                                            "danach richte ich mich beim Antworten."))
+                                      text: "Schreib mir einfach. Jeder Satz, den du schickst, landet in meinem Gedächtnis, " +
+                                            "und ich antworte mit Sätzen daraus. Bewerte meine Antworten mit 👍 oder 👎 – " +
+                                            "so lerne ich, was passt und was nicht."))
         }
     }
 
@@ -70,6 +70,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private func setUpTable() {
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.backgroundColor = Theme.background
+        tableView.indicatorStyle = .white
         tableView.separatorStyle = .none
         tableView.allowsSelection = false
         tableView.keyboardDismissMode = .interactive
@@ -85,23 +86,26 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     private func setUpInputBar() {
         inputBar.translatesAutoresizingMaskIntoConstraints = false
-        inputBar.backgroundColor = UIColor(white: 0.97, alpha: 1)
+        inputBar.backgroundColor = Theme.surface
         view.addSubview(inputBar)
 
         let line = UIView()
         line.translatesAutoresizingMaskIntoConstraints = false
-        line.backgroundColor = UIColor(white: 0.8, alpha: 1)
+        line.backgroundColor = Theme.separator
         inputBar.addSubview(line)
 
         field.translatesAutoresizingMaskIntoConstraints = false
-        field.placeholder = "Nachricht"
+        field.attributedPlaceholder = NSAttributedString(string: "Nachricht",
+                                                         attributes: [.foregroundColor: Theme.secondary])
         field.borderStyle = .none
-        field.backgroundColor = .white
+        field.backgroundColor = Theme.aiBubble
+        field.keyboardAppearance = .dark
+        field.tintColor = Theme.accent
         field.layer.cornerRadius = 18
         field.layer.borderWidth = 0.5
-        field.layer.borderColor = UIColor(white: 0.75, alpha: 1).cgColor
+        field.layer.borderColor = Theme.separator.cgColor
         field.font = UIFont.systemFont(ofSize: 16)
-        field.textColor = .black
+        field.textColor = Theme.text
         field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 36))
         field.leftViewMode = .always
         field.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 36))
@@ -201,15 +205,14 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         let isUser = (m.kind == .user)
         var votes: (up: Int, down: Int, mine: Int)?
         var caption: String?
-        if let sid = m.sentenceID {
+        // Only the AI's sentences are rated: that is how it learns what fits and what doesn't.
+        if !isUser, let sid = m.sentenceID {
             if let s = store.sentence(sid) {
                 votes = (s.up, s.down, m.vote)
                 if s.score <= Tuning.muteBelow { caption = "stummgeschaltet" }
             } else {
                 caption = "aus dem Gedächtnis gelöscht"
             }
-        } else if isUser {
-            caption = "nicht gemerkt – kein ganzer Satz"
         }
         cell.configure(text: m.text, isUser: isUser, votes: votes, captionText: caption, maxBubbleWidth: maxBubbleWidth)
 
@@ -306,12 +309,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             guard let self = self, token == self.replyToken else { return }
             guard self.store.sentences.isEmpty == false, self.engine.hasUsableSentences else {
                 self.appendNote(self.store.sentences.isEmpty
-                    ? "Ich kenne noch keine Sätze. Schreib mir ganze Sätze, dann lerne ich daraus."
+                    ? "Ich kenne noch keine Sätze. Schreib mir etwas, dann lerne ich daraus."
                     : "Alle gespeicherten Sätze sind stummgeschaltet. Schreib mir neue Sätze oder bewerte alte im Gedächtnis.")
                 return
             }
             guard let first = self.engine.pickReply(query: query, contextIDs: context) else {
-                self.appendNote("Mir fehlen noch genug Sätze für eine Antwort. Schreib mir mehr ganze Sätze.")
+                self.appendNote("Mir fehlen noch genug Sätze für eine Antwort. Schreib mir mehr.")
                 return
             }
             self.showReply(first, context: context, token: token) { [weak self] in
@@ -349,7 +352,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private func vote(messageID: String, value: Int) {
         guard let index = log.index(of: messageID) else { return }
         var m = log.messages[index]
-        guard let sid = m.sentenceID, store.sentence(sid) != nil else { return }
+        guard m.kind == .ai, let sid = m.sentenceID, store.sentence(sid) != nil else { return }
         let new = (m.vote == value) ? 0 : value
         engine.applyVote(sentenceID: sid, old: m.vote, new: new, contextIDs: m.contextIDs, isAI: m.kind == .ai)
         m.vote = new
@@ -357,7 +360,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
         // every bubble that shows this sentence has new counts
         var rows: [IndexPath] = []
-        for (i, other) in log.messages.enumerated() where other.sentenceID == sid {
+        for (i, other) in log.messages.enumerated() where other.sentenceID == sid && other.kind == .ai {
             rows.append(IndexPath(row: i, section: 0))
         }
         UIView.performWithoutAnimation {

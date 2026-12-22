@@ -154,9 +154,4 @@ final class ChatEngine {
             for c in contextIDs { store.link(from: c, to: sentenceID, delta: delta) }
         }
     }
-
-    /// Direct rating from the memory list.
-    func rate(sentenceID: String, up: Bool) {
-        store.changeVotes(id: sentenceID, upDelta: up ? 1 : 0, downDelta: up ? 0 : 1)
-    }
 }

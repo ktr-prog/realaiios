@@ -7,9 +7,6 @@ struct Segment {
 }
 
 enum TextTools {
-    static let minWords = 3
-    static let maxLength = 300
-
     private static let abbreviations: Set<String> = [
         "z.b.", "d.h.", "u.a.", "bzw.", "usw.", "ca.", "etc.", "evtl.", "ggf.", "dr.", "nr.",
         "vgl.", "bspw.", "inkl.", "sog.", "o.ä.", "z.t.", "s.o.", "u.u.", "mr.", "mrs.", "prof.", "str."
@@ -36,8 +33,7 @@ enum TextTools {
 
     // MARK: - Sentence splitting
 
-    /// Splits a message into sentences/fragments. Only segments that end with . ! ? (or …)
-    /// and have at least `minWords` words count as full sentences.
+    /// Splits a message into sentences at . ! ? … and line breaks. Every piece counts as a sentence.
     static func segments(from raw: String) -> [Segment] {
         let chars = Array(raw.trimmingCharacters(in: .whitespacesAndNewlines))
         var result: [Segment] = []
@@ -99,12 +95,9 @@ enum TextTools {
         return false
     }
 
+    /// Everything the user sends counts as a sentence (no minimum length, no punctuation needed).
     static func isFullSentence(_ text: String) -> Bool {
-        guard let last = text.last(where: { !closers.contains($0) }), isTerminator(last) else { return false }
-        guard text.count <= maxLength else { return false }
-        let lower = text.lowercased()
-        if lower.contains("http") || lower.contains("www.") || text.contains("@") { return false }
-        return wordCount(text) >= minWords
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     static func wordCount(_ text: String) -> Int {

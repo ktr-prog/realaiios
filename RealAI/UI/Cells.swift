@@ -1,11 +1,48 @@
 import UIKit
 
+/// Fixed dark theme (iOS 12 has no system dark mode, so the colours are set by hand).
 enum Theme {
-    static let background = UIColor(red: 0.93, green: 0.93, blue: 0.95, alpha: 1)
+    static let background = UIColor(white: 0.0, alpha: 1)
+    static let surface = UIColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1)
+    static let surfaceHighlight = UIColor(red: 0.20, green: 0.20, blue: 0.22, alpha: 1)
+    static let separator = UIColor(white: 0.25, alpha: 1)
+    static let text = UIColor.white
+    static let secondary = UIColor(red: 0.60, green: 0.60, blue: 0.64, alpha: 1)
+    static let accent = UIColor(red: 0.04, green: 0.52, blue: 1.0, alpha: 1)
+    static let destructive = UIColor(red: 1.0, green: 0.27, blue: 0.23, alpha: 1)
     static let userBubble = UIColor(red: 0.04, green: 0.52, blue: 1.0, alpha: 1)
-    static let aiBubble = UIColor.white
-    static let secondary = UIColor(red: 0.45, green: 0.45, blue: 0.50, alpha: 1)
-    static let voteActive = UIColor(red: 0.04, green: 0.52, blue: 1.0, alpha: 0.18)
+    static let aiBubble = UIColor(red: 0.17, green: 0.17, blue: 0.18, alpha: 1)
+    static let voteActive = UIColor(red: 0.04, green: 0.52, blue: 1.0, alpha: 0.35)
+
+    static func style(_ tableView: UITableView) {
+        tableView.backgroundColor = background
+        tableView.backgroundView = nil
+        tableView.separatorColor = separator
+        tableView.indicatorStyle = .white
+    }
+
+    static func style(_ cell: UITableViewCell) {
+        cell.backgroundColor = surface
+        cell.contentView.backgroundColor = surface
+        cell.textLabel?.textColor = text
+        cell.detailTextLabel?.textColor = secondary
+        let selected = UIView()
+        selected.backgroundColor = surfaceHighlight
+        cell.selectedBackgroundView = selected
+    }
+
+    static func styleHeaderFooter(_ view: UIView) {
+        if let v = view as? UITableViewHeaderFooterView {
+            v.textLabel?.textColor = secondary
+        }
+    }
+
+    static func styleNavigationBar(_ bar: UINavigationBar) {
+        bar.barStyle = .black
+        bar.isTranslucent = true
+        bar.tintColor = accent
+        bar.titleTextAttributes = [.foregroundColor: text]
+    }
 }
 
 // MARK: - Chat bubble
@@ -105,7 +142,7 @@ final class BubbleCell: UITableViewCell {
     func configure(text: String, isUser: Bool, votes: (up: Int, down: Int, mine: Int)?,
                    captionText: String?, maxBubbleWidth: CGFloat) {
         label.text = text
-        label.textColor = isUser ? .white : .black
+        label.textColor = Theme.text
         bubble.backgroundColor = isUser ? Theme.userBubble : Theme.aiBubble
         maxWidth.constant = maxBubbleWidth
 
@@ -174,7 +211,7 @@ final class TypingCell: UITableViewCell {
 
         for d in dots {
             d.translatesAutoresizingMaskIntoConstraints = false
-            d.backgroundColor = UIColor(white: 0.55, alpha: 1)
+            d.backgroundColor = UIColor(white: 0.62, alpha: 1)
             d.layer.cornerRadius = 4
             stack.addArrangedSubview(d)
             d.widthAnchor.constraint(equalToConstant: 8).isActive = true

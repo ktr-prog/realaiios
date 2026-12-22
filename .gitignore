@@ -2,10 +2,6 @@ build/
 *.xcodeproj
 Payload/
 *.ipa
-build-*.log
-
+build.log
 RealAI/Info.plist
 .DS_Store
-Pods/
-Podfile.lock
-*.xcworkspace
