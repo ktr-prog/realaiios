@@ -50,12 +50,18 @@ final class ChatEngine {
 
     /// Picks one stored sentence as the reply to `query`.
     /// `contextIDs` are the stored sentences of the user's message (never repeated back).
-    func pickReply(query: String, contextIDs: [String]) -> Sentence? {
+    func pickReply(query: String, contextIDs: [String], avoid: Set<String> = []) -> Sentence? {
         let qStems = TextTools.stems(query)
         let qKey = TextTools.key(query)
         let qIsQuestion = query.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
         let boost = pairBoost(contexts: contextIDs, queryStems: qStems)
-        let blocked = Set(contextIDs)
+        let blocked = Set(contextIDs).union(avoid)
+        // words the AI learned to expect after the words of the query
+        var expected: [String: Double] = [:]
+        for q in qStems {
+            for (w, v) in store.assoc[q] ?? [:] { expected[w, default: 0] += v }
+        }
+        let qNorm = Double(max(1, qStems.count))
 
         var scored: [(Sentence, Double)] = []
         for s in store.sentences {
@@ -67,7 +73,11 @@ final class ChatEngine {
             // 2. fit to the context: word overlap + learned pairs
             let sim = TextTools.dice(qStems, store.stems(for: s.id))
             let b = max(-3.0, min(6.0, boost[s.id] ?? 0))
-            w *= max(0.02, 0.15 + 2.5 * sim + 1.5 * b)
+            let cStems = store.stems(for: s.id)
+            var a = 0.0
+            for c in cStems { a += expected[c] ?? 0 }
+            a = max(-2, min(3, a / (qNorm * Double(max(1, cStems.count))).squareRoot()))
+            w *= max(0.02, 0.15 + 2.5 * sim + 1.5 * b + 1.2 * a)
 
             // 3. question answered by statement, not by another question
             if qIsQuestion { w *= s.isQuestion ? 0.5 : 1.2 } else if s.isQuestion { w *= 0.8 }
@@ -91,11 +101,12 @@ final class ChatEngine {
     }
 
     /// Optional second sentence: only a sentence that was learned as a follow-up to `first`.
-    func pickFollowUp(after first: Sentence) -> Sentence? {
+    func pickFollowUp(after first: Sentence, avoid: Set<String> = []) -> Sentence? {
         guard let row = store.pairs[first.id] else { return nil }
         var scored: [(Sentence, Double)] = []
-        for (id, weight) in row where weight > 0.3 {
-            guard let s = store.sentence(id), s.score > Tuning.muteBelow, s.id != first.id else { continue }
+        for (id, weight) in row where weight > 1.0 {
+            guard let s = store.sentence(id), s.score > Tuning.muteBelow, s.id != first.id,
+                  !avoid.contains(id), s.key != first.key else { continue }
             if let pos = recent.lastIndex(of: id), recent.count - pos <= 3 { continue }
             scored.append((s, weight * exp(0.6 * Double(max(-6, min(8, s.score))))))
         }

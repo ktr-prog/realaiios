@@ -32,6 +32,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         setUpTable()
         setUpInputBar()
 
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshDates),
+                                               name: UIApplication.willEnterForegroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)),
                                                name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
 
@@ -150,6 +152,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         ])
     }
 
+    @objc private func refreshDates() {
+        tableView.reloadData()   // "Heute" may have become "Gestern"
+    }
+
     @objc private func keyboardWillChange(_ note: Notification) {
         guard let info = note.userInfo,
               let endFrame = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else { return }
@@ -214,7 +220,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 caption = "aus dem Gedächtnis gelöscht"
             }
         }
-        cell.configure(text: m.text, isUser: isUser, votes: votes, captionText: caption, maxBubbleWidth: maxBubbleWidth)
+        if let d = m.date {
+            let t = ChatDates.time(d)
+            caption = caption.map { "\(t) · \($0)" } ?? t
+        }
+        cell.configure(text: m.text, isUser: isUser, votes: votes, captionText: caption,
+                       headerText: headerText(at: indexPath.row), maxBubbleWidth: maxBubbleWidth)
 
         let id = m.id
         cell.onUp = { [weak self] in self?.vote(messageID: id, value: 1) }
@@ -224,6 +235,21 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             cell.onTap = { [weak self] in self?.speech.speak(text) }
         }
         return cell
+    }
+
+    /// iMessage-style header ("Heute 23:45") on a new day or after a pause of 30+ minutes.
+    private func headerText(at row: Int) -> String? {
+        guard let d = log.messages[row].date else { return nil }
+        var i = row - 1
+        while i >= 0 {
+            let p = log.messages[i]
+            if p.kind != .note, let pd = p.date {
+                if Calendar.current.isDate(pd, inSameDayAs: d) && d.timeIntervalSince(pd) < 30 * 60 { return nil }
+                break
+            }
+            i -= 1
+        }
+        return ChatDates.header(d)
     }
 
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
@@ -282,6 +308,11 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     // MARK: Replying (with typing delay)
 
+    /// Sentences visible in the last bubbles: the AI must not echo them right back.
+    private func recentSentenceIDs() -> Set<String> {
+        return Set(log.messages.suffix(10).compactMap { $0.sentenceID })
+    }
+
     private func cancelPendingReply() {
         replyToken += 1
         setTyping(false)
@@ -313,14 +344,16 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                     : "Alle gespeicherten Sätze sind stummgeschaltet. Schreib mir neue Sätze oder bewerte alte im Gedächtnis.")
                 return
             }
-            guard let first = self.engine.pickReply(query: query, contextIDs: context) else {
+            let avoid = self.recentSentenceIDs()
+            guard let first = self.engine.pickReply(query: query, contextIDs: context, avoid: avoid) else {
                 self.appendNote("Mir fehlen noch genug Sätze für eine Antwort. Schreib mir mehr.")
                 return
             }
             self.showReply(first, context: context, token: token) { [weak self] in
                 guard let self = self else { return }
                 // sometimes a second sentence, but only one that was learned as a follow-up
-                if Double.random(in: 0..<1) < 0.3, let second = self.engine.pickFollowUp(after: first) {
+                if Double.random(in: 0..<1) < 0.25,
+                   let second = self.engine.pickFollowUp(after: first, avoid: self.recentSentenceIDs()) {
                     DispatchQueue.main.asyncAfter(deadline: .now() + self.readingDelay() * 0.6) { [weak self] in
                         guard let self = self, token == self.replyToken else { return }
                         self.showReply(second, context: [first.id], token: token, completion: nil)

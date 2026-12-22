@@ -24,6 +24,8 @@ struct Brain: Codable {
     var sentences: [Sentence] = []
     /// pairs[A][B] = how well sentence B fits as a reply to sentence A (learned from typing order and votes)
     var pairs: [String: [String: Double]] = [:]
+    /// assoc[wordA][wordB] = learned association between word stems (generalises pairs to new sentences)
+    var assoc: [String: [String: Double]]?
 }
 
 enum Tuning {
@@ -40,6 +42,7 @@ final class SentenceStore {
 
     private(set) var sentences: [Sentence] = []
     private(set) var pairs: [String: [String: Double]] = [:]
+    private(set) var assoc: [String: [String: Double]] = [:]
 
     private var indexByID: [String: Int] = [:]
     private var idByKey: [String: String] = [:]
@@ -106,6 +109,7 @@ final class SentenceStore {
         var row = pairs[from] ?? [:]
         let value = min(Tuning.pairMax, max(Tuning.pairMin, (row[to] ?? 0) + delta))
         if abs(value) < 0.05 { row.removeValue(forKey: to) } else { row[to] = value }
+        learnAssoc(from: stems(for: from), to: stems(for: to), delta: delta)
         pairs[from] = row.isEmpty ? nil : row
         scheduleSave()
     }
@@ -124,9 +128,58 @@ final class SentenceStore {
         scheduleSave()
     }
 
+    /// Word-level learning: words of A predict words of B.
+    private func learnAssoc(from a: Set<String>, to b: Set<String>, delta: Double) {
+        guard !a.isEmpty, !b.isEmpty else { return }
+        let step = delta / Double(a.count * b.count).squareRoot()
+        for x in a {
+            var row = assoc[x] ?? [:]
+            for y in b { row[y] = min(5, max(-3, (row[y] ?? 0) + step)) }
+            if row.count > 80 {
+                let keep = row.sorted { abs($0.value) > abs($1.value) }.prefix(60)
+                row = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+            }
+            assoc[x] = row
+        }
+    }
+
+    /// Edits a sentence. If the new text equals another stored sentence, both are merged.
+    @discardableResult
+    func edit(_ id: String, text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, let i = indexByID[id] else { return false }
+        let key = TextTools.key(t)
+        if let other = idByKey[key], other != id, let j = indexByID[other] {
+            sentences[j].up += sentences[i].up
+            sentences[j].down += sentences[i].down
+            sentences[j].uses += sentences[i].uses
+            sentences[j].seen += sentences[i].seen
+            for (to, w) in pairs[id] ?? [:] where to != other {
+                var row = pairs[other] ?? [:]
+                row[to] = min(Tuning.pairMax, max(Tuning.pairMin, (row[to] ?? 0) + w))
+                pairs[other] = row
+            }
+            for (from, row) in pairs where from != other {
+                if let w = row[id] {
+                    var r = row
+                    r[other] = min(Tuning.pairMax, max(Tuning.pairMin, (r[other] ?? 0) + w))
+                    pairs[from] = r
+                }
+            }
+            remove(id)
+            return true
+        }
+        sentences[i].text = t
+        sentences[i].key = key
+        rebuildIndex()
+        scheduleSave()
+        return true
+    }
+
     func removeAll() {
         sentences = []
         pairs = [:]
+        assoc = [:]
         rebuildIndex()
         scheduleSave()
     }
@@ -149,6 +202,7 @@ final class SentenceStore {
             let brain = try JSONDecoder().decode(Brain.self, from: data)
             sentences = brain.sentences
             pairs = brain.pairs
+            assoc = brain.assoc ?? [:]
             rebuildIndex()
         } catch {
             let backup = Paths.documents.appendingPathComponent("brain.corrupt.json")
@@ -168,7 +222,7 @@ final class SentenceStore {
     func saveNow(sync: Bool = false) {
         saveWork?.cancel()
         saveWork = nil
-        let brain = Brain(version: 1, sentences: sentences, pairs: pairs)
+        let brain = Brain(version: 2, sentences: sentences, pairs: pairs, assoc: assoc)
         guard let data = try? JSONEncoder().encode(brain) else { return }
         let url = fileURL
         let write = { try? data.write(to: url, options: .atomic) }
@@ -192,6 +246,8 @@ struct ChatMessage: Codable {
     var contextIDs: [String] = []
     /// This bubble's vote: +1, -1 or 0
     var vote: Int = 0
+    /// When the bubble was posted (nil for messages from older versions)
+    var date: Date? = Date()
 }
 
 final class ChatLog {
