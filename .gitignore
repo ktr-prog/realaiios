@@ -1,0 +1,8 @@
+build/
+*.xcodeproj
+Payload/
+*.ipa
+build-*.log
+project-noort.yml
+RealAI/Info.plist
+.DS_Store

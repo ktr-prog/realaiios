@@ -1,40 +1,28 @@
 name: Build iOS (unsigned IPA)
-
 on:
   push:
   workflow_dispatch:
-
 jobs:
   build:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-
+      - name: Select Xcode 16 if available
+        run: |
+          ls -d /Applications/Xcode_16* 2>/dev/null | sort -V | tail -n 1 | while read x; do sudo xcode-select -s "$x"; done || true
+          xcodebuild -version
       - name: Install XcodeGen
         run: brew install xcodegen
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Build (no code signing)
-        run: |
-          xcodebuild \
-            -project RealAI.xcodeproj \
-            -scheme RealAI \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build
-
-      - name: Package IPA
-        run: |
-          mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/RealAI.app Payload/
-          zip -qr RealAI.ipa Payload
-
+      - name: Build
+        run: bash tools/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: RealAI-ipa
           path: RealAI.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs
+          path: build-*.log
+          if-no-files-found: ignore

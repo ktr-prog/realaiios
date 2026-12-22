@@ -1,0 +1,40 @@
+import Foundation
+
+struct AppError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { return message }
+}
+
+enum Paths {
+    static let documents: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+
+    static let support: URL = {
+        let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: nil)
+        return url
+    }()
+}
+
+/// Simple UserDefaults wrapper.
+enum Settings {
+    private static let defaults = UserDefaults.standard
+
+    /// Read AI replies aloud.
+    static var speechEnabled: Bool {
+        get { return defaults.object(forKey: "speechEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "speechEnabled") }
+    }
+
+    /// Supertonic voice style id (F1...F5, M1...M5).
+    static var voiceID: String {
+        get { return defaults.string(forKey: "voiceID") ?? "F1" }
+        set { defaults.set(newValue, forKey: "voiceID") }
+    }
+
+    /// 0 = off, 1 = fast, 2 = normal, 3 = slow
+    static var typingSpeed: Int {
+        get { return defaults.object(forKey: "typingSpeed") as? Int ?? 2 }
+        set { defaults.set(newValue, forKey: "typingSpeed") }
+    }
+}

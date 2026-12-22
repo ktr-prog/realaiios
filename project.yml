@@ -1,33 +1,59 @@
 name: RealAI
 options:
-  bundleIdPrefix: com.example
+  bundleIdPrefix: de.realai
   deploymentTarget:
-    iOS: "15.0"
+    iOS: "12.0"
+  createIntermediateGroups: true
+  developmentLanguage: de
+# Lines that end in "# ORT" are removed by tools/build.sh when the build with
+# ONNX Runtime fails (e.g. because the package needs a newer iOS than 12.0).
+# The app then still builds and speaks with the built-in German system voice.
+packages:  # ORT
+  OnnxRuntime:  # ORT
+    url: https://github.com/microsoft/onnxruntime-swift-package-manager  # ORT
+    minorVersion: 1.16.0  # ORT
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    IPHONEOS_DEPLOYMENT_TARGET: "12.0"
+    MARKETING_VERSION: "2.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    CODE_SIGNING_ALLOWED: "NO"
+    ENABLE_BITCODE: "NO"
 targets:
   RealAI:
     type: application
     platform: iOS
     sources:
-      - RealAI
+      - path: RealAI
+    dependencies:  # ORT
+      - package: OnnxRuntime  # ORT
+        product: onnxruntime  # ORT
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.realai.ios
+        PRODUCT_NAME: RealAI
+        INFOPLIST_FILE: RealAI/Info.plist
     info:
       path: RealAI/Info.plist
       properties:
         CFBundleDisplayName: Real AI
-        UILaunchScreen: {}
+        CFBundleShortVersionString: "2.0"
+        UILaunchStoryboardName: LaunchScreen
+        UIUserInterfaceStyle: Light
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        ITSAppUsesNonExemptEncryption: false
+        UIRequiredDeviceCapabilities:
+          - arm64
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        "UISupportedInterfaceOrientations~ipad":
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.realaiport
-        MARKETING_VERSION: "1.6"
-        CURRENT_PROJECT_VERSION: "1"
-        SWIFT_VERSION: "5.0"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        TARGETED_DEVICE_FAMILY: "1,2"
