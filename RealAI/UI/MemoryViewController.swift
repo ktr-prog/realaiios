@@ -1,6 +1,6 @@
 import UIKit
 
-/// Shows every remembered sentence with the rating it got as an AI reply. Tap or swipe = delete.
+/// Shows every remembered sentence with the rating it got as an AI reply. Tap = edit or delete, swipe = delete.
 final class MemoryViewController: UITableViewController {
 
     private let store = SentenceStore.shared
@@ -99,12 +99,32 @@ final class MemoryViewController: UITableViewController {
         tableView.deselectRow(at: indexPath, animated: true)
         let s = items[indexPath.row]
         let sheet = UIAlertController(title: nil, message: s.text, preferredStyle: .alert)
+        sheet.addAction(UIAlertAction(title: "Bearbeiten", style: .default) { [weak self] _ in
+            self?.editSentence(s)
+        })
         sheet.addAction(UIAlertAction(title: "Löschen", style: .destructive) { [weak self] _ in
             self?.store.remove(s.id)
             self?.reload()
         })
         sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
         present(sheet, animated: true, completion: nil)
+    }
+
+    private func editSentence(_ s: Sentence) {
+        let alert = UIAlertController(title: "Satz bearbeiten", message: nil, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = s.text
+            field.keyboardAppearance = .dark
+            field.autocapitalizationType = .sentences
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+        alert.addAction(UIAlertAction(title: "Sichern", style: .default) { [weak self, weak alert] _ in
+            guard let text = alert?.textFields?.first?.text else { return }
+            self?.store.edit(s.id, text: text)
+            self?.reload()
+        })
+        present(alert, animated: true, completion: nil)
     }
 
     override func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle,

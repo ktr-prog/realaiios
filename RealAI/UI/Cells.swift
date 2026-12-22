@@ -50,6 +50,7 @@ enum Theme {
 final class BubbleCell: UITableViewCell {
     static let reuseID = "BubbleCell"
 
+    private let header = UILabel()
     private let bubble = UIView()
     private let label = UILabel()
     private let footer = UIStackView()
@@ -58,6 +59,8 @@ final class BubbleCell: UITableViewCell {
     private let caption = UILabel()
 
     private var maxWidth: NSLayoutConstraint!
+    private var headerTop: NSLayoutConstraint!
+    private var headerGap: NSLayoutConstraint!
     private var bubbleLeading: NSLayoutConstraint!
     private var bubbleTrailing: NSLayoutConstraint!
     private var footerLeading: NSLayoutConstraint!
@@ -72,6 +75,12 @@ final class BubbleCell: UITableViewCell {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
         selectionStyle = .none
+
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        header.textColor = Theme.secondary
+        header.textAlignment = .center
+        contentView.addSubview(header)
 
         bubble.translatesAutoresizingMaskIntoConstraints = false
         bubble.layer.cornerRadius = 18
@@ -111,8 +120,14 @@ final class BubbleCell: UITableViewCell {
         footerLeading = footer.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 4)
         footerTrailing = footer.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -4)
 
+        headerTop = header.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4)
+        headerGap = bubble.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 0)
+
         NSLayoutConstraint.activate([
-            bubble.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
+            headerTop,
+            headerGap,
+            header.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
+            header.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
             bubble.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 12),
             bubble.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -12),
             maxWidth,
@@ -140,7 +155,11 @@ final class BubbleCell: UITableViewCell {
 
     /// `votes` = nil hides the vote buttons (fragments, deleted sentences).
     func configure(text: String, isUser: Bool, votes: (up: Int, down: Int, mine: Int)?,
-                   captionText: String?, maxBubbleWidth: CGFloat) {
+                   captionText: String?, headerText: String?, maxBubbleWidth: CGFloat) {
+        header.text = headerText
+        header.isHidden = (headerText == nil)
+        headerTop.constant = headerText == nil ? 4 : 12
+        headerGap.constant = headerText == nil ? 0 : 8
         label.text = text
         label.textColor = Theme.text
         bubble.backgroundColor = isUser ? Theme.userBubble : Theme.aiBubble
@@ -280,5 +299,40 @@ final class NoteCell: UITableViewCell {
 
     func configure(text: String) {
         label.text = text
+    }
+}
+
+// MARK: - Date formatting (iMessage style)
+
+enum ChatDates {
+    private static let de = Locale(identifier: "de_DE")
+
+    private static func formatter(_ format: String) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = de
+        f.dateFormat = format
+        return f
+    }
+
+    private static let timeFormatter = formatter("HH:mm")
+    private static let weekdayFormatter = formatter("EEEE")
+    private static let dateFormatter = formatter("EEE, d. MMM")
+    private static let fullFormatter = formatter("d. MMM yyyy")
+
+    static func time(_ d: Date) -> String {
+        return timeFormatter.string(from: d)
+    }
+
+    static func header(_ d: Date) -> String {
+        let cal = Calendar.current
+        let t = time(d)
+        if cal.isDateInToday(d) { return "Heute \(t)" }
+        if cal.isDateInYesterday(d) { return "Gestern \(t)" }
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: Date())).day ?? 99
+        if days < 7 { return "\(weekdayFormatter.string(from: d)) \(t)" }
+        if cal.component(.year, from: d) == cal.component(.year, from: Date()) {
+            return "\(dateFormatter.string(from: d)) um \(t)"
+        }
+        return "\(fullFormatter.string(from: d)) um \(t)"
     }
 }
