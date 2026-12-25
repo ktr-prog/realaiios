@@ -12,6 +12,7 @@ enum Theme {
     static let destructive = UIColor(red: 1.0, green: 0.27, blue: 0.23, alpha: 1)
     static let userBubble = UIColor(red: 0.04, green: 0.52, blue: 1.0, alpha: 1)
     static let aiBubble = UIColor(red: 0.17, green: 0.17, blue: 0.18, alpha: 1)
+    static let pill = UIColor(red: 0.26, green: 0.26, blue: 0.28, alpha: 1)
     static let voteActive = UIColor(red: 0.04, green: 0.52, blue: 1.0, alpha: 0.35)
 
     static func style(_ tableView: UITableView) {
@@ -52,23 +53,36 @@ final class BubbleCell: UITableViewCell {
 
     private let header = UILabel()
     private let bubble = UIView()
+    private let stack = UIStackView()
+    private let photo = UIImageView()
     private let label = UILabel()
+    private let reactionButton = UIButton(type: .custom)
     private let footer = UIStackView()
     private let upButton = UIButton(type: .system)
     private let downButton = UIButton(type: .system)
     private let caption = UILabel()
 
     private var maxWidth: NSLayoutConstraint!
-    private var headerTop: NSLayoutConstraint!
-    private var headerGap: NSLayoutConstraint!
     private var bubbleLeading: NSLayoutConstraint!
     private var bubbleTrailing: NSLayoutConstraint!
     private var footerLeading: NSLayoutConstraint!
     private var footerTrailing: NSLayoutConstraint!
+    private var headerTop: NSLayoutConstraint!
+    private var headerGap: NSLayoutConstraint!
+    private var reactionLeading: NSLayoutConstraint!
+    private var reactionTrailing: NSLayoutConstraint!
+    private var photoWidth: NSLayoutConstraint!
+    private var photoHeight: NSLayoutConstraint!
+    private var insetTop: NSLayoutConstraint!
+    private var insetBottom: NSLayoutConstraint!
+    private var insetLeading: NSLayoutConstraint!
+    private var insetTrailing: NSLayoutConstraint!
 
     var onUp: (() -> Void)?
     var onDown: (() -> Void)?
     var onTap: (() -> Void)?
+    var onLongPress: ((UIView) -> Void)?
+    var onReactionTap: ((UIView) -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -86,12 +100,34 @@ final class BubbleCell: UITableViewCell {
         bubble.layer.cornerRadius = 18
         bubble.layer.masksToBounds = true
         bubble.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(bubbleTapped)))
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(bubblePressed(_:)))
+        press.minimumPressDuration = 0.4
+        bubble.addGestureRecognizer(press)
         contentView.addSubview(bubble)
 
-        label.translatesAutoresizingMaskIntoConstraints = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        bubble.addSubview(stack)
+
+        photo.contentMode = .scaleAspectFill
+        photo.clipsToBounds = true
+        photo.layer.cornerRadius = 15
+        stack.addArrangedSubview(photo)
+
         label.numberOfLines = 0
         label.font = UIFont.systemFont(ofSize: 16)
-        bubble.addSubview(label)
+        label.textColor = Theme.text
+        stack.addArrangedSubview(label)
+
+        reactionButton.translatesAutoresizingMaskIntoConstraints = false
+        reactionButton.titleLabel?.font = UIFont.systemFont(ofSize: 15)
+        reactionButton.backgroundColor = Theme.pill
+        reactionButton.contentEdgeInsets = UIEdgeInsets(top: 3, left: 7, bottom: 3, right: 7)
+        reactionButton.layer.cornerRadius = 14
+        reactionButton.layer.borderWidth = 2
+        reactionButton.layer.borderColor = Theme.background.cgColor
+        reactionButton.addTarget(self, action: #selector(reactionTapped), for: .touchUpInside)
+        contentView.addSubview(reactionButton)
 
         footer.translatesAutoresizingMaskIntoConstraints = false
         footer.axis = .horizontal
@@ -99,42 +135,50 @@ final class BubbleCell: UITableViewCell {
         footer.alignment = .center
         contentView.addSubview(footer)
 
-        for b in [upButton, downButton] {
-            b.titleLabel?.font = UIFont.systemFont(ofSize: 13)
-            b.contentEdgeInsets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
-            b.layer.cornerRadius = 11
-            b.layer.masksToBounds = true
-            footer.addArrangedSubview(b)
+        for btn in [upButton, downButton] {
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 13)
+            btn.contentEdgeInsets = UIEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+            btn.layer.cornerRadius = 11
+            btn.layer.masksToBounds = true
+            footer.addArrangedSubview(btn)
         }
+        upButton.setTitle("👍", for: .normal)
+        downButton.setTitle("👎", for: .normal)
         upButton.addTarget(self, action: #selector(upTapped), for: .touchUpInside)
         downButton.addTarget(self, action: #selector(downTapped), for: .touchUpInside)
 
         caption.font = UIFont.systemFont(ofSize: 11)
         caption.textColor = Theme.secondary
-        caption.numberOfLines = 1
         footer.addArrangedSubview(caption)
 
         maxWidth = bubble.widthAnchor.constraint(lessThanOrEqualToConstant: 520)
-        bubbleLeading = bubble.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12)
-        bubbleTrailing = bubble.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12)
+        bubbleLeading = bubble.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14)
+        bubbleTrailing = bubble.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14)
         footerLeading = footer.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 4)
         footerTrailing = footer.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -4)
-
         headerTop = header.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4)
         headerGap = bubble.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 0)
+        reactionLeading = reactionButton.centerXAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 2)
+        reactionTrailing = reactionButton.centerXAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -2)
+        photoWidth = photo.widthAnchor.constraint(equalToConstant: 220)
+        photoHeight = photo.heightAnchor.constraint(equalToConstant: 220)
+        photoWidth.priority = UILayoutPriority(999)
+        photoHeight.priority = UILayoutPriority(999)
+        insetTop = stack.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 9)
+        insetBottom = bubble.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: 9)
+        insetLeading = stack.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 14)
+        insetTrailing = bubble.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: 14)
 
         NSLayoutConstraint.activate([
-            headerTop,
-            headerGap,
+            headerTop, headerGap,
             header.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
             header.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12),
-            bubble.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 12),
-            bubble.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -12),
+            bubble.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 14),
+            bubble.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -14),
             maxWidth,
-            label.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 9),
-            label.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -9),
-            label.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 14),
-            label.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -14),
+            insetTop, insetBottom, insetLeading, insetTrailing,
+            photoWidth, photoHeight,
+            reactionButton.centerYAnchor.constraint(equalTo: bubble.topAnchor, constant: 0),
             footer.topAnchor.constraint(equalTo: bubble.bottomAnchor, constant: 2),
             footer.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
             footer.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 12),
@@ -151,55 +195,85 @@ final class BubbleCell: UITableViewCell {
         onUp = nil
         onDown = nil
         onTap = nil
+        onLongPress = nil
+        onReactionTap = nil
+        photo.image = nil
     }
 
-    /// `votes` = nil hides the vote buttons (fragments, deleted sentences).
-    func configure(text: String, isUser: Bool, votes: (up: Int, down: Int, mine: Int)?,
-                   captionText: String?, headerText: String?, maxBubbleWidth: CGFloat) {
+    /// vote: nil hides the 👍/👎 buttons (your own bubbles); otherwise your current vote (-1, 0, +1).
+    func configure(text: String, image: UIImage?, isUser: Bool, vote: Int?, captionText: String?,
+                   headerText: String?, reactions: String?, maxBubbleWidth: CGFloat) {
         header.text = headerText
         header.isHidden = (headerText == nil)
-        headerTop.constant = headerText == nil ? 4 : 12
-        headerGap.constant = headerText == nil ? 0 : 8
-        label.text = text
-        label.textColor = Theme.text
+        headerTop.constant = headerText == nil ? 2 : 12
+        headerGap.constant = (headerText == nil ? 2 : 8) + (reactions == nil ? 0 : 12)
+
         bubble.backgroundColor = isUser ? Theme.userBubble : Theme.aiBubble
         maxWidth.constant = maxBubbleWidth
+
+        if let img = image {
+            photo.isHidden = false
+            label.isHidden = true
+            photo.image = img
+            let w = min(220, maxBubbleWidth - 6)
+            let ratio = img.size.width > 0 ? img.size.height / img.size.width : 1
+            photoWidth.constant = w
+            photoHeight.constant = min(320, max(80, w * ratio))
+            setInsets(vertical: 3, horizontal: 3)
+        } else {
+            photo.isHidden = true
+            label.isHidden = false
+            label.text = text
+            setInsets(vertical: 9, horizontal: 14)
+        }
 
         bubbleLeading.isActive = false
         bubbleTrailing.isActive = false
         footerLeading.isActive = false
         footerTrailing.isActive = false
+        reactionLeading.isActive = false
+        reactionTrailing.isActive = false
         if isUser {
             bubbleTrailing.isActive = true
             footerTrailing.isActive = true
+            reactionLeading.isActive = true
         } else {
             bubbleLeading.isActive = true
             footerLeading.isActive = true
+            reactionTrailing.isActive = true
         }
 
-        if let v = votes {
+        reactionButton.isHidden = (reactions == nil)
+        reactionButton.setTitle(reactions, for: .normal)
+
+        if let v = vote {
             upButton.isHidden = false
             downButton.isHidden = false
-            style(upButton, title: "👍 \(v.up)", active: v.mine == 1)
-            style(downButton, title: "👎 \(v.down)", active: v.mine == -1)
+            upButton.backgroundColor = v == 1 ? Theme.voteActive : .clear
+            downButton.backgroundColor = v == -1 ? Theme.voteActive : .clear
         } else {
             upButton.isHidden = true
             downButton.isHidden = true
         }
         caption.text = captionText
         caption.isHidden = (captionText == nil)
-        footer.isHidden = (votes == nil && captionText == nil)
+        footer.isHidden = (vote == nil && captionText == nil)
     }
 
-    private func style(_ button: UIButton, title: String, active: Bool) {
-        button.setTitle(title, for: .normal)
-        button.setTitleColor(Theme.secondary, for: .normal)
-        button.backgroundColor = active ? Theme.voteActive : UIColor.clear
+    private func setInsets(vertical: CGFloat, horizontal: CGFloat) {
+        insetTop.constant = vertical
+        insetBottom.constant = vertical
+        insetLeading.constant = horizontal
+        insetTrailing.constant = horizontal
     }
 
     @objc private func upTapped() { onUp?() }
     @objc private func downTapped() { onDown?() }
     @objc private func bubbleTapped() { onTap?() }
+    @objc private func reactionTapped() { onReactionTap?(reactionButton) }
+    @objc private func bubblePressed(_ g: UILongPressGestureRecognizer) {
+        if g.state == .began { onLongPress?(bubble) }
+    }
 }
 
 // MARK: - Typing indicator

@@ -1,6 +1,7 @@
 import UIKit
 
-final class ChatViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate {
+final class ChatViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate,
+                                UIImagePickerControllerDelegate, UINavigationControllerDelegate {
 
     private let store = SentenceStore.shared
     private let log = ChatLog.shared
@@ -11,6 +12,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private let inputBar = UIView()
     private let field = UITextField()
     private let sendButton = UIButton(type: .system)
+    private let photoButton = UIButton(type: .system)
+    private let face = UIImageView(image: UIImage(named: "face_neutral"))
+    private var faceReset: DispatchWorkItem?
     private var inputBottom: NSLayoutConstraint!
 
     private var typingVisible = false
@@ -23,10 +27,19 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         title = "Real AI"
         view.backgroundColor = Theme.background
 
-        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Einstellungen", style: .plain,
-                                                           target: self, action: #selector(openSettings))
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Gedächtnis", style: .plain,
-                                                            target: self, action: #selector(openMemory))
+        // the old face sits where the name used to be
+        face.contentMode = .scaleAspectFit
+        face.layer.magnificationFilter = .nearest
+        face.translatesAutoresizingMaskIntoConstraints = false
+        face.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        face.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        navigationItem.titleView = face
+
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "⚙️", style: .plain, target: self, action: #selector(openSettings))
+        navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(title: "🧠", style: .plain, target: self, action: #selector(openMemory)),
+            UIBarButtonItem(title: "📅", style: .plain, target: self, action: #selector(openCalendar))
+        ]
         navigationItem.backBarButtonItem = UIBarButtonItem(title: "Chat", style: .plain, target: nil, action: nil)
 
         setUpTable()
@@ -39,15 +52,15 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
         if log.messages.isEmpty {
             appendMessage(ChatMessage(kind: .note,
-                                      text: "Schreib mir einfach. Jeder Satz, den du schickst, landet in meinem Gedächtnis, " +
-                                            "und ich antworte mit Sätzen daraus. Bewerte meine Antworten mit 👍 oder 👎 – " +
-                                            "so lerne ich, was passt und was nicht."))
+                                      text: "Schreib mir einfach oder schick mir Bilder. Alles landet in meinem Gedächtnis, " +
+                                            "und ich antworte damit. Bewerte meine Antworten mit 👍/👎 und halte eine Blase gedrückt, " +
+                                            "um zu reagieren – so lerne ich, was wann passt."))
         }
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        tableView.reloadData()   // memory or settings may have changed
+        tableView.reloadData()
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -65,6 +78,16 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             self?.tableView.reloadData()
             self?.scrollToBottom(animated: false)
         }
+    }
+
+    // MARK: Face
+
+    private func showFace(_ name: String) {
+        faceReset?.cancel()
+        face.image = UIImage(named: name)
+        let work = DispatchWorkItem { [weak self] in self?.face.image = UIImage(named: "face_neutral") }
+        faceReset = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 
     // MARK: Layout
@@ -96,9 +119,15 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         line.backgroundColor = Theme.separator
         inputBar.addSubview(line)
 
+        photoButton.translatesAutoresizingMaskIntoConstraints = false
+        photoButton.setTitle("📷", for: .normal)
+        photoButton.titleLabel?.font = UIFont.systemFont(ofSize: 22)
+        photoButton.addTarget(self, action: #selector(photoTapped), for: .touchUpInside)
+        photoButton.setContentHuggingPriority(.required, for: .horizontal)
+        inputBar.addSubview(photoButton)
+
         field.translatesAutoresizingMaskIntoConstraints = false
-        field.attributedPlaceholder = NSAttributedString(string: "Nachricht",
-                                                         attributes: [.foregroundColor: Theme.secondary])
+        field.attributedPlaceholder = NSAttributedString(string: "Nachricht", attributes: [.foregroundColor: Theme.secondary])
         field.borderStyle = .none
         field.backgroundColor = Theme.aiBubble
         field.keyboardAppearance = .dark
@@ -141,10 +170,13 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             line.trailingAnchor.constraint(equalTo: inputBar.trailingAnchor),
             line.heightAnchor.constraint(equalToConstant: 0.5),
 
+            photoButton.leadingAnchor.constraint(equalTo: inputBar.safeAreaLayoutGuide.leadingAnchor, constant: 8),
+            photoButton.centerYAnchor.constraint(equalTo: field.centerYAnchor),
+
             field.topAnchor.constraint(equalTo: inputBar.topAnchor, constant: 8),
             field.bottomAnchor.constraint(equalTo: inputBar.bottomAnchor, constant: -8),
             field.heightAnchor.constraint(equalToConstant: 36),
-            field.leadingAnchor.constraint(equalTo: inputBar.safeAreaLayoutGuide.leadingAnchor, constant: 10),
+            field.leadingAnchor.constraint(equalTo: photoButton.trailingAnchor, constant: 6),
             field.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -8),
 
             sendButton.trailingAnchor.constraint(equalTo: inputBar.safeAreaLayoutGuide.trailingAnchor, constant: -12),
@@ -153,7 +185,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     @objc private func refreshDates() {
-        tableView.reloadData()   // "Heute" may have become "Gestern"
+        tableView.reloadData()
     }
 
     @objc private func keyboardWillChange(_ note: Notification) {
@@ -166,11 +198,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         inputBottom.constant = -max(0, overlap - view.safeAreaInsets.bottom)
         UIView.animate(withDuration: duration, delay: 0,
                        options: [UIView.AnimationOptions(rawValue: curveRaw << 16), .beginFromCurrentState],
-                       animations: {
-                           self.view.layoutIfNeeded()
-                       }, completion: { _ in
-                           self.scrollToBottom(animated: false)
-                       })
+                       animations: { self.view.layoutIfNeeded() },
+                       completion: { _ in self.scrollToBottom(animated: false) })
     }
 
     // MARK: Navigation
@@ -185,6 +214,11 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         navigationController?.pushViewController(MemoryViewController(), animated: true)
     }
 
+    @objc private func openCalendar() {
+        field.resignFirstResponder()
+        navigationController?.pushViewController(CalendarViewController(), animated: true)
+    }
+
     // MARK: Table
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -197,8 +231,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if indexPath.row >= log.messages.count {
-            let cell = tableView.dequeueReusableCell(withIdentifier: TypingCell.reuseID, for: indexPath) as! TypingCell
-            return cell
+            return tableView.dequeueReusableCell(withIdentifier: TypingCell.reuseID, for: indexPath)
         }
         let m = log.messages[indexPath.row]
         if m.kind == .note {
@@ -209,30 +242,35 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
         let cell = tableView.dequeueReusableCell(withIdentifier: BubbleCell.reuseID, for: indexPath) as! BubbleCell
         let isUser = (m.kind == .user)
-        var votes: (up: Int, down: Int, mine: Int)?
-        var caption: String?
-        // Only the AI's sentences are rated: that is how it learns what fits and what doesn't.
+        var caption = m.date.map { ChatDates.time($0) }
+        var vote: Int?
         if !isUser, let sid = m.sentenceID {
-            if let s = store.sentence(sid) {
-                votes = (s.up, s.down, m.vote)
-                if s.score <= Tuning.muteBelow { caption = "stummgeschaltet" }
+            if store.sentence(sid) != nil {
+                vote = m.vote
             } else {
-                caption = "aus dem Gedächtnis gelöscht"
+                caption = (caption.map { $0 + " · " } ?? "") + "aus dem Gedächtnis gelöscht"
             }
         }
-        if let d = m.date {
-            let t = ChatDates.time(d)
-            caption = caption.map { "\(t) · \($0)" } ?? t
+        var image: UIImage?
+        var text = m.text
+        if let name = m.imageName {
+            image = ImageStore.load(name)
+            if image == nil { text = "📷 Bild nicht mehr vorhanden" }
         }
-        cell.configure(text: m.text, isUser: isUser, votes: votes, captionText: caption,
-                       headerText: headerText(at: indexPath.row), maxBubbleWidth: maxBubbleWidth)
+        let reactionList = [m.aiReaction, m.userReaction].compactMap { $0 }
+        cell.configure(text: text, image: image, isUser: isUser, vote: vote, captionText: caption,
+                       headerText: headerText(at: indexPath.row),
+                       reactions: reactionList.isEmpty ? nil : reactionList.joined(separator: " "),
+                       maxBubbleWidth: maxBubbleWidth)
 
         let id = m.id
         cell.onUp = { [weak self] in self?.vote(messageID: id, value: 1) }
         cell.onDown = { [weak self] in self?.vote(messageID: id, value: -1) }
-        if m.kind == .ai {
-            let text = m.text
-            cell.onTap = { [weak self] in self?.speech.speak(text) }
+        cell.onLongPress = { [weak self] source in self?.chooseReaction(messageID: id, source: source) }
+        cell.onReactionTap = { [weak self] source in self?.reactionTapped(messageID: id, source: source) }
+        if m.kind == .ai, m.imageName == nil {
+            let t = m.text
+            cell.onTap = { [weak self] in self?.speech.speak(t) }
         }
         return cell
     }
@@ -264,9 +302,15 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     private func appendMessage(_ m: ChatMessage) {
         log.append(m)
-        let ip = IndexPath(row: log.messages.count - 1, section: 0)
-        tableView.insertRows(at: [ip], with: .fade)
+        tableView.insertRows(at: [IndexPath(row: log.messages.count - 1, section: 0)], with: .fade)
         scrollToBottom(animated: true)
+    }
+
+    private func reloadMessage(_ id: String) {
+        guard let i = log.index(of: id) else { return }
+        UIView.performWithoutAnimation {
+            tableView.reloadRows(at: [IndexPath(row: i, section: 0)], with: .none)
+        }
     }
 
     private func setTyping(_ on: Bool) {
@@ -277,7 +321,20 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         if on { scrollToBottom(animated: true) }
     }
 
-    // MARK: Sending
+    private func stems(of m: ChatMessage) -> Set<String> {
+        if let sid = m.sentenceID, store.sentence(sid) != nil { return store.stems(for: sid) }
+        var s = TextTools.stems(m.text)
+        if m.imageName != nil { s.insert(SentenceStore.imageStem) }
+        return s
+    }
+
+    /// The AI sentence you are answering (if the last real bubble is from the AI)
+    private func lastAISentence() -> String? {
+        if let last = log.messages.last(where: { $0.kind != .note }), last.kind == .ai { return last.sentenceID }
+        return nil
+    }
+
+    // MARK: Sending text
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         sendTapped()
@@ -288,37 +345,60 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         let text = (field.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         field.text = ""
-
         cancelPendingReply()
         speech.stop()
 
-        // The AI sentence the user is answering (if the last real bubble is an AI one)
-        var lastAI: String?
-        if let last = log.messages.last(where: { $0.kind != .note }), last.kind == .ai {
-            lastAI = last.sentenceID
-        }
-
+        let now = Date()
         var context: [String] = []
-        for seg in engine.learn(from: text, afterAI: lastAI) {
-            appendMessage(ChatMessage(kind: .user, text: seg.text, sentenceID: seg.sentence?.id))
+        var lastID: String?
+        for seg in engine.learn(from: text, afterAI: lastAISentence(), date: now) {
+            let m = ChatMessage(kind: .user, text: seg.text, sentenceID: seg.sentence?.id)
+            appendMessage(m)
+            lastID = m.id
             if let id = seg.sentence?.id { context.append(id) }
         }
-        scheduleReply(query: text, context: context)
+        DayStats.shared.record(text, date: now)
+        scheduleReply(query: text, context: context, reactTo: lastID)
     }
 
-    // MARK: Replying (with typing delay)
+    // MARK: Sending pictures
 
-    /// Sentences visible in the last bubbles: the AI must not echo them right back.
-    private func recentSentenceIDs() -> Set<String> {
-        return Set(log.messages.suffix(10).compactMap { $0.sentenceID })
+    @objc private func photoTapped() {
+        guard UIImagePickerController.isSourceTypeAvailable(.photoLibrary) else { return }
+        field.resignFirstResponder()
+        let picker = UIImagePickerController()
+        picker.sourceType = .photoLibrary
+        picker.delegate = self
+        picker.modalPresentationStyle = .popover
+        picker.popoverPresentationController?.sourceView = photoButton
+        picker.popoverPresentationController?.sourceRect = photoButton.bounds
+        present(picker, animated: true, completion: nil)
     }
+
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        picker.dismiss(animated: true, completion: nil)
+    }
+
+    func imagePickerController(_ picker: UIImagePickerController,
+                               didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        picker.dismiss(animated: true, completion: nil)
+        guard let img = info[.originalImage] as? UIImage, let name = ImageStore.save(img) else { return }
+        cancelPendingReply()
+        speech.stop()
+        let s = engine.learnImage(name, afterAI: lastAISentence(), date: Date())
+        let m = ChatMessage(kind: .user, text: "", sentenceID: s.id, imageName: name)
+        appendMessage(m)
+        scheduleReply(query: "", context: [s.id], reactTo: m.id)
+    }
+
+    // MARK: Replying (typing time grows with the length of the reply)
 
     private func cancelPendingReply() {
         replyToken += 1
         setTyping(false)
     }
 
-    private func typingDuration(for text: String) -> TimeInterval {
+    private func typingDuration(for s: Sentence) -> TimeInterval {
         let factor: Double
         switch Settings.typingSpeed {
         case 0: return 0
@@ -326,34 +406,38 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         case 3: factor = 1.6
         default: factor = 1.0
         }
-        let base = 0.6 + Double(text.count) * 0.055
-        return min(6.0, max(0.5, base * factor * Double.random(in: 0.85...1.2)))
+        if s.isImage { return 1.5 * factor }
+        return min(10, max(0.4, (0.3 + Double(s.text.count) * 0.06) * factor))
     }
 
     private func readingDelay() -> TimeInterval {
         return Settings.typingSpeed == 0 ? 0 : Double.random(in: 0.5...1.2)
     }
 
-    private func scheduleReply(query: String, context: [String]) {
+    private func scheduleReply(query: String, context: [String], reactTo messageID: String?) {
         let token = replyToken
         DispatchQueue.main.asyncAfter(deadline: .now() + readingDelay()) { [weak self] in
             guard let self = self, token == self.replyToken else { return }
-            guard self.store.sentences.isEmpty == false, self.engine.hasUsableSentences else {
-                self.appendNote(self.store.sentences.isEmpty
-                    ? "Ich kenne noch keine Sätze. Schreib mir etwas, dann lerne ich daraus."
-                    : "Alle gespeicherten Sätze sind stummgeschaltet. Schreib mir neue Sätze oder bewerte alte im Gedächtnis.")
+
+            // the AI may react to your message, if it learned that a reaction fits
+            if let mid = messageID, let i = self.log.index(of: mid) {
+                var m = self.log.messages[i]
+                if m.aiReaction == nil, let r = self.engine.predictReaction(stems: self.stems(of: m)) {
+                    m.aiReaction = r
+                    self.log.update(m)
+                    self.reloadMessage(mid)
+                }
+            }
+
+            guard self.engine.hasSentences else {
+                self.appendNote("Ich kenne noch nichts. Schreib mir etwas, dann lerne ich daraus.")
                 return
             }
-            let avoid = self.recentSentenceIDs()
-            guard let first = self.engine.pickReply(query: query, contextIDs: context, avoid: avoid) else {
-                self.appendNote("Mir fehlen noch genug Sätze für eine Antwort. Schreib mir mehr.")
-                return
-            }
+            let now = Date()
+            guard let first = self.engine.pickReply(query: query, contextIDs: context, date: now) else { return }
             self.showReply(first, context: context, token: token) { [weak self] in
                 guard let self = self else { return }
-                // sometimes a second sentence, but only one that was learned as a follow-up
-                if Double.random(in: 0..<1) < 0.25,
-                   let second = self.engine.pickFollowUp(after: first, avoid: self.recentSentenceIDs()) {
+                if Double.random(in: 0..<1) < 0.25, let second = self.engine.pickFollowUp(after: first, date: now) {
                     DispatchQueue.main.asyncAfter(deadline: .now() + self.readingDelay() * 0.6) { [weak self] in
                         guard let self = self, token == self.replyToken else { return }
                         self.showReply(second, context: [first.id], token: token, completion: nil)
@@ -363,15 +447,14 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
-    /// Shows the typing indicator, waits, then posts the sentence as an AI bubble.
-    private func showReply(_ sentence: Sentence, context: [String], token: Int, completion: (() -> Void)?) {
-        let duration = typingDuration(for: sentence.text)
+    private func showReply(_ s: Sentence, context: [String], token: Int, completion: (() -> Void)?) {
+        let duration = typingDuration(for: s)
         if duration > 0 { setTyping(true) }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             guard let self = self, token == self.replyToken else { return }
             self.setTyping(false)
-            self.appendMessage(ChatMessage(kind: .ai, text: sentence.text, sentenceID: sentence.id, contextIDs: context))
-            if Settings.speechEnabled { self.speech.speak(sentence.text) }
+            self.appendMessage(ChatMessage(kind: .ai, text: s.text, sentenceID: s.id, contextIDs: context, imageName: s.image))
+            if Settings.speechEnabled, !s.isImage { self.speech.speak(s.text) }
             completion?()
         }
     }
@@ -387,17 +470,72 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         var m = log.messages[index]
         guard m.kind == .ai, let sid = m.sentenceID, store.sentence(sid) != nil else { return }
         let new = (m.vote == value) ? 0 : value
-        engine.applyVote(sentenceID: sid, old: m.vote, new: new, contextIDs: m.contextIDs, isAI: m.kind == .ai)
+        engine.applyVote(sentenceID: sid, old: m.vote, new: new, contextIDs: m.contextIDs, date: m.date ?? Date())
         m.vote = new
         log.update(m)
+        reloadMessage(messageID)
+        if new == 1 { showFace("face_encourage") } else if new == -1 { showFace("face_discourage") }
+    }
 
-        // every bubble that shows this sentence has new counts
-        var rows: [IndexPath] = []
-        for (i, other) in log.messages.enumerated() where other.sentenceID == sid && other.kind == .ai {
-            rows.append(IndexPath(row: i, section: 0))
+    // MARK: Reactions
+
+    private func chooseReaction(messageID: String, source: UIView) {
+        guard let i = log.index(of: messageID) else { return }
+        let current = log.messages[i].userReaction
+        let sheet = UIAlertController(title: nil, message: "Reaktion", preferredStyle: .actionSheet)
+        for r in Reaction.allCases {
+            let title = r.rawValue + (r.rawValue == current ? "  ✓" : "")
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.setUserReaction(messageID: messageID, to: r.rawValue == current ? nil : r.rawValue)
+            })
         }
-        UIView.performWithoutAnimation {
-            tableView.reloadRows(at: rows, with: .none)
+        if current != nil {
+            sheet.addAction(UIAlertAction(title: "Reaktion entfernen", style: .destructive) { [weak self] _ in
+                self?.setUserReaction(messageID: messageID, to: nil)
+            })
         }
+        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+        sheet.popoverPresentationController?.sourceView = source
+        sheet.popoverPresentationController?.sourceRect = source.bounds
+        present(sheet, animated: true, completion: nil)
+    }
+
+    private func setUserReaction(messageID: String, to new: String?) {
+        guard let i = log.index(of: messageID) else { return }
+        var m = log.messages[i]
+        engine.learnUserReaction(stems: stems(of: m), old: m.userReaction, new: new)
+        m.userReaction = new
+        log.update(m)
+        reloadMessage(messageID)
+        if new != nil { showFace("face_encourage") }
+    }
+
+    private func reactionTapped(messageID: String, source: UIView) {
+        guard let i = log.index(of: messageID) else { return }
+        let m = log.messages[i]
+        guard let ai = m.aiReaction else {
+            chooseReaction(messageID: messageID, source: source)
+            return
+        }
+        let alert = UIAlertController(title: "Die KI hat mit \(ai) reagiert", message: "Passt die Reaktion?", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Passt 👍", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            self.engine.rateAIReaction(stems: self.stems(of: m), reaction: ai, fits: true)
+            self.showFace("face_encourage")
+        })
+        alert.addAction(UIAlertAction(title: "Passt nicht – entfernen", style: .destructive) { [weak self] _ in
+            guard let self = self, let j = self.log.index(of: messageID) else { return }
+            var mm = self.log.messages[j]
+            self.engine.rateAIReaction(stems: self.stems(of: mm), reaction: ai, fits: false)
+            mm.aiReaction = nil
+            self.log.update(mm)
+            self.reloadMessage(messageID)
+            self.showFace("face_discourage")
+        })
+        alert.addAction(UIAlertAction(title: "Eigene Reaktion …", style: .default) { [weak self] _ in
+            self?.chooseReaction(messageID: messageID, source: source)
+        })
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+        present(alert, animated: true, completion: nil)
     }
 }

@@ -2,61 +2,58 @@ import Foundation
 
 struct LearnedSegment {
     let text: String
-    /// nil = not a full sentence, so it is not remembered
     let sentence: Sentence?
 }
 
-/// Sentence-level "brain": stores only full user sentences, rates them by votes and
-/// answers with whole stored sentences that fit the context.
+/// Sentence-level "brain": remembers everything you send and answers with stored sentences or pictures.
+/// What fits is learned purely from context: your answers, your 👍/👎, your reactions, and the time
+/// (part of day, season, calendar day, weekend) at which something was said or rated.
 final class ChatEngine {
     static let shared = ChatEngine()
 
     private let store = SentenceStore.shared
-    private var recent: [String] = []   // ids of the last AI sentences, newest last
 
     private init() {}
 
-    func resetRecent() {
-        recent = []
-    }
+    // MARK: Learning from you
 
-    // MARK: Learning from the user
-
-    /// Remembers every full sentence of `raw`. `lastAI` is the AI sentence the user is answering (if any):
-    /// the user's first sentence is then learned as a good follow-up to it.
-    func learn(from raw: String, afterAI lastAI: String?) -> [LearnedSegment] {
+    /// Remembers every sentence of `raw`. `lastAI` = the AI sentence you are answering:
+    /// your first sentence is learned as a good follow-up to it.
+    func learn(from raw: String, afterAI lastAI: String?, date: Date) -> [LearnedSegment] {
         var out: [LearnedSegment] = []
         var linked = false
         for seg in TextTools.segments(from: raw) {
-            if seg.isFull {
-                let result = store.add(seg.text)
-                if !linked, let ai = lastAI {
-                    store.link(from: ai, to: result.sentence.id, delta: 0.6)
-                    linked = true
-                }
-                out.append(LearnedSegment(text: seg.text, sentence: result.sentence))
-            } else {
-                out.append(LearnedSegment(text: seg.text, sentence: nil))
+            let result = store.add(seg.text)
+            store.learnTime(id: result.sentence.id, date: date, delta: 0.3)
+            if !linked, let ai = lastAI {
+                store.link(from: ai, to: result.sentence.id, delta: 0.6)
+                linked = true
             }
+            out.append(LearnedSegment(text: seg.text, sentence: result.sentence))
         }
         return out
     }
 
-    // MARK: Answering
-
-    var hasUsableSentences: Bool {
-        return store.sentences.contains { $0.score > Tuning.muteBelow }
+    func learnImage(_ fileName: String, afterAI lastAI: String?, date: Date) -> Sentence {
+        let s = store.addImage(fileName)
+        store.learnTime(id: s.id, date: date, delta: 0.3)
+        if let ai = lastAI { store.link(from: ai, to: s.id, delta: 0.6) }
+        return s
     }
 
-    /// Picks one stored sentence as the reply to `query`.
-    /// `contextIDs` are the stored sentences of the user's message (never repeated back).
-    func pickReply(query: String, contextIDs: [String], avoid: Set<String> = []) -> Sentence? {
-        let qStems = TextTools.stems(query)
-        let qKey = TextTools.key(query)
+    // MARK: Answering
+
+    var hasSentences: Bool {
+        return !store.sentences.isEmpty
+    }
+
+    /// Picks one stored sentence (or picture) as the reply.
+    func pickReply(query: String, contextIDs: [String], date: Date) -> Sentence? {
+        var qStems = TextTools.stems(query)
+        for c in contextIDs { qStems.formUnion(store.stems(for: c)) }
         let qIsQuestion = query.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
         let boost = pairBoost(contexts: contextIDs, queryStems: qStems)
-        let blocked = Set(contextIDs).union(avoid)
-        // words the AI learned to expect after the words of the query
+
         var expected: [String: Double] = [:]
         for q in qStems {
             for (w, v) in store.assoc[q] ?? [:] { expected[w, default: 0] += v }
@@ -65,61 +62,43 @@ final class ChatEngine {
 
         var scored: [(Sentence, Double)] = []
         for s in store.sentences {
-            if s.score <= Tuning.muteBelow || blocked.contains(s.id) || s.key == qKey { continue }
+            let sStems = store.stems(for: s.id)
 
-            // 1. learned quality (votes)
-            var w = exp(0.6 * Double(max(-6, min(8, s.score))))
-
-            // 2. fit to the context: word overlap + learned pairs
-            let sim = TextTools.dice(qStems, store.stems(for: s.id))
+            // 1. context: word overlap, learned pairs, learned word associations
+            let sim = TextTools.dice(qStems, sStems)
             let b = max(-3.0, min(6.0, boost[s.id] ?? 0))
-            let cStems = store.stems(for: s.id)
             var a = 0.0
-            for c in cStems { a += expected[c] ?? 0 }
-            a = max(-2, min(3, a / (qNorm * Double(max(1, cStems.count))).squareRoot()))
-            w *= max(0.02, 0.15 + 2.5 * sim + 1.5 * b + 1.2 * a)
+            for c in sStems { a += expected[c] ?? 0 }
+            a = max(-2, min(3, a / (qNorm * Double(max(1, sStems.count))).squareRoot()))
+            var w = max(0.02, 0.15 + 2.5 * sim + 1.5 * b + 1.2 * a)
 
-            // 3. question answered by statement, not by another question
+            // 2. time: morning, summer, 1 January ... as learned from your messages and votes
+            w *= exp(0.6 * max(-4, min(4, TimeContext.fit(s.time, now: date))))
+
+            // 3. question answered by statement
             if qIsQuestion { w *= s.isQuestion ? 0.5 : 1.2 } else if s.isQuestion { w *= 0.8 }
-
-            // 4. avoid repeating itself
-            if let pos = recent.lastIndex(of: s.id) {
-                let age = recent.count - pos
-                w *= age <= 3 ? 0.02 : 0.15
-            }
-
-            // 5. give unused sentences a chance
-            if s.uses == 0 { w *= 1.25 }
 
             scored.append((s, w))
         }
         guard !scored.isEmpty else { return nil }
         scored.sort { $0.1 > $1.1 }
-        let pick = weightedPick(Array(scored.prefix(6)))
-        remember(pick)
+        let pick = weightedPick(Array(scored.prefix(8)))
+        store.markUsed(pick.id)
         return pick
     }
 
-    /// Optional second sentence: only a sentence that was learned as a follow-up to `first`.
-    func pickFollowUp(after first: Sentence, avoid: Set<String> = []) -> Sentence? {
+    /// Optional second sentence: only one that was clearly learned as a follow-up to `first`.
+    func pickFollowUp(after first: Sentence, date: Date) -> Sentence? {
         guard let row = store.pairs[first.id] else { return nil }
         var scored: [(Sentence, Double)] = []
         for (id, weight) in row where weight > 1.0 {
-            guard let s = store.sentence(id), s.score > Tuning.muteBelow, s.id != first.id,
-                  !avoid.contains(id), s.key != first.key else { continue }
-            if let pos = recent.lastIndex(of: id), recent.count - pos <= 3 { continue }
-            scored.append((s, weight * exp(0.6 * Double(max(-6, min(8, s.score))))))
+            guard let s = store.sentence(id), s.id != first.id else { continue }
+            scored.append((s, weight * exp(0.6 * max(-4, min(4, TimeContext.fit(s.time, now: date))))))
         }
         guard !scored.isEmpty else { return nil }
         let pick = weightedPick(scored)
-        remember(pick)
+        store.markUsed(pick.id)
         return pick
-    }
-
-    private func remember(_ s: Sentence) {
-        store.markUsed(s.id)
-        recent.append(s.id)
-        if recent.count > 12 { recent.removeFirst(recent.count - 12) }
     }
 
     private func pairBoost(contexts: [String], queryStems: Set<String>) -> [String: Double] {
@@ -149,20 +128,44 @@ final class ChatEngine {
         return items[items.count - 1].0
     }
 
-    // MARK: Votes
+    // MARK: Votes on AI bubbles
 
-    /// Applies a changed vote of one chat bubble (old/new in -1, 0, +1).
-    /// The sentence's rating changes for every bubble; for AI bubbles the pair
-    /// "user sentence -> this reply" is also strengthened or weakened.
-    func applyVote(sentenceID: String, old: Int, new: Int, contextIDs: [String], isAI: Bool) {
+    /// old/new in -1, 0, +1. Changes how well this reply fits your message and the time it was said.
+    func applyVote(sentenceID: String, old: Int, new: Int, contextIDs: [String], date: Date) {
         var up = 0
         var down = 0
         if old == 1 { up -= 1 } else if old == -1 { down -= 1 }
         if new == 1 { up += 1 } else if new == -1 { down += 1 }
         store.changeVotes(id: sentenceID, upDelta: up, downDelta: down)
-        if isAI {
-            let delta = Double(new - old)
-            for c in contextIDs { store.link(from: c, to: sentenceID, delta: delta) }
+        let delta = Double(new - old)
+        for c in contextIDs { store.link(from: c, to: sentenceID, delta: delta) }
+        store.learnTime(id: sentenceID, date: date, delta: 0.7 * delta)
+    }
+
+    // MARK: Reactions
+
+    /// You reacted (or changed/removed your reaction) on a message with these words.
+    func learnUserReaction(stems: Set<String>, old: String?, new: String?) {
+        if let o = old { store.learnReaction(stems: stems, reaction: o, delta: -1) }
+        if let n = new { store.learnReaction(stems: stems, reaction: n, delta: 1) }
+    }
+
+    /// You told the AI whether its reaction fitted.
+    func rateAIReaction(stems: Set<String>, reaction: String, fits: Bool) {
+        store.learnReaction(stems: stems, reaction: reaction, delta: fits ? 0.5 : -1.2)
+    }
+
+    /// The reaction the AI would put on a message with these words, or nil if none fits well enough.
+    func predictReaction(stems: Set<String>) -> String? {
+        guard !stems.isEmpty else { return nil }
+        var score: [String: Double] = [:]
+        for w in stems {
+            for (r, v) in store.reactions[w] ?? [:] { score[r, default: 0] += v }
         }
+        let norm = Double(stems.count).squareRoot()
+        guard let best = score.max(by: { $0.value < $1.value }) else { return nil }
+        let value = best.value / norm
+        guard value >= 0.6 else { return nil }
+        return Double.random(in: 0..<1) < min(0.9, value / 2) ? best.key : nil
     }
 }

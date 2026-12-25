@@ -26,6 +26,12 @@ enum Settings {
         set { defaults.set(newValue, forKey: "speechEnabled") }
     }
 
+    /// Words that the calendar never shows (folded: lower-case, without accents).
+    static var excludedWords: [String] {
+        get { return defaults.stringArray(forKey: "excludedWords") ?? TextTools.defaultExcluded }
+        set { defaults.set(newValue, forKey: "excludedWords") }
+    }
+
     /// 0 = off, 1 = fast, 2 = normal, 3 = slow
     static var typingSpeed: Int {
         get { return defaults.object(forKey: "typingSpeed") as? Int ?? 2 }

@@ -36,6 +36,7 @@ targets:
         UIUserInterfaceStyle: Dark
         UIStatusBarStyle: UIStatusBarStyleLightContent
         UIFileSharingEnabled: true
+        NSPhotoLibraryUsageDescription: Damit du Real AI Bilder schicken kannst.
         LSSupportsOpeningDocumentsInPlace: true
         ITSAppUsesNonExemptEncryption: false
         UIRequiredDeviceCapabilities:

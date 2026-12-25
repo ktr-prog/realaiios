@@ -143,7 +143,6 @@ final class SettingsViewController: UITableViewController {
                                       message: "Alle gespeicherten Sätze und Bewertungen gehen verloren.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Löschen", style: .destructive) { _ in
             SentenceStore.shared.removeAll()
-            ChatEngine.shared.resetRecent()
         })
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
         present(alert, animated: true, completion: nil)

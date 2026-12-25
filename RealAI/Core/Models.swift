@@ -1,36 +1,85 @@
 import Foundation
 import UIKit
 
+// MARK: - Reactions (iMessage-style tapbacks)
+
+enum Reaction: String, CaseIterable {
+    case heart = "❤️"
+    case thumbsUp = "👍"
+    case thumbsDown = "👎"
+    case haha = "😂"
+    case exclaim = "‼️"
+    case question = "❓"
+}
+
+// MARK: - Time context
+
+/// Turns a date into learnable keys: part of day, season, calendar day, weekday/weekend.
+enum TimeContext {
+    static func keys(_ d: Date) -> [String] {
+        let cal = Calendar.current
+        let hour = cal.component(.hour, from: d)
+        let month = cal.component(.month, from: d)
+        let day = cal.component(.day, from: d)
+        let weekday = cal.component(.weekday, from: d)
+        let part = hour < 5 ? 0 : hour < 11 ? 1 : hour < 17 ? 2 : 3   // Nacht, Morgen, Mittag, Abend
+        let season = (month % 12) / 3                                  // Winter, Frühling, Sommer, Herbst
+        let weekend = (weekday == 1 || weekday == 7) ? 1 : 0
+        return ["h\(part)", "s\(season)", String(format: "d%02d-%02d", month, day), "w\(weekend)"]
+    }
+
+    /// How well a sentence's learned time profile fits `now` (0 = neutral, > 0 fits, < 0 does not).
+    static func fit(_ profile: [String: Double]?, now: Date) -> Double {
+        guard let p = profile, !p.isEmpty else { return 0 }
+        var total = 0.0
+        for k in keys(now) {
+            let prefix = String(k.prefix(1))
+            let groupSize: Double
+            switch prefix {
+            case "h", "s": groupSize = 4
+            case "w": groupSize = 2
+            default: groupSize = 3   // calendar days: a sentence learned for one day is held back on the others
+            }
+            let sum = p.filter { $0.key.hasPrefix(prefix) }.values.reduce(0, +)
+            total += (p[k] ?? 0) - sum / groupSize
+        }
+        return total
+    }
+}
+
 // MARK: - Sentence
 
 struct Sentence: Codable {
     var id: String
     var text: String
     var key: String
+    /// File name in the "Bilder" folder when this memory item is a picture
+    var image: String?
     var up: Int = 0
     var down: Int = 0
     var uses: Int = 0
     var seen: Int = 1
     var created: Date = Date()
     var lastUsed: Date?
+    /// Learned time profile (see TimeContext)
+    var time: [String: Double]?
 
-    /// Net rating: upvotes minus downvotes.
-    var score: Int { return up - down }
     var isQuestion: Bool { return text.hasSuffix("?") }
+    var isImage: Bool { return image != nil }
 }
 
 struct Brain: Codable {
-    var version: Int = 1
+    var version: Int = 3
     var sentences: [Sentence] = []
-    /// pairs[A][B] = how well sentence B fits as a reply to sentence A (learned from typing order and votes)
+    /// pairs[A][B] = how well B fits as a reply to A (learned from your answers and votes)
     var pairs: [String: [String: Double]] = [:]
-    /// assoc[wordA][wordB] = learned association between word stems (generalises pairs to new sentences)
+    /// assoc[wordA][wordB] = learned association between word stems
     var assoc: [String: [String: Double]]?
+    /// reactions[word][reaction] = how well a reaction fits messages with this word
+    var reactions: [String: [String: Double]]?
 }
 
 enum Tuning {
-    /// Sentences with a net rating at or below this are muted (never used by the AI).
-    static let muteBelow = -3
     static let pairMin = -3.0
     static let pairMax = 6.0
 }
@@ -43,6 +92,7 @@ final class SentenceStore {
     private(set) var sentences: [Sentence] = []
     private(set) var pairs: [String: [String: Double]] = [:]
     private(set) var assoc: [String: [String: Double]] = [:]
+    private(set) var reactions: [String: [String: Double]] = [:]
 
     private var indexByID: [String: Int] = [:]
     private var idByKey: [String: String] = [:]
@@ -50,6 +100,8 @@ final class SentenceStore {
     private var saveWork: DispatchWorkItem?
     private let ioQueue = DispatchQueue(label: "realai.store.io")
     private let fileURL = Paths.documents.appendingPathComponent("brain.json")
+
+    static let imageStem = "#bild"
 
     private init() {
         load()
@@ -65,14 +117,14 @@ final class SentenceStore {
     func stems(for id: String) -> Set<String> {
         if let cached = stemCache[id] { return cached }
         guard let s = sentence(id) else { return [] }
-        let value = TextTools.stems(s.text)
+        var value = TextTools.stems(s.text)
+        if s.isImage { value.insert(SentenceStore.imageStem) }
         stemCache[id] = value
         return value
     }
 
-    // MARK: Mutation
+    // MARK: Adding
 
-    /// Stores a sentence. Duplicates (same normalised text) are not stored twice.
     @discardableResult
     func add(_ text: String) -> (sentence: Sentence, isNew: Bool) {
         let key = TextTools.key(text)
@@ -82,12 +134,25 @@ final class SentenceStore {
             return (sentences[i], false)
         }
         let s = Sentence(id: UUID().uuidString, text: text, key: key)
-        sentences.append(s)
-        indexByID[s.id] = sentences.count - 1
-        idByKey[key] = s.id
-        scheduleSave()
+        insert(s)
         return (s, true)
     }
+
+    func addImage(_ fileName: String) -> Sentence {
+        var s = Sentence(id: UUID().uuidString, text: "", key: "img:" + fileName)
+        s.image = fileName
+        insert(s)
+        return s
+    }
+
+    private func insert(_ s: Sentence) {
+        sentences.append(s)
+        indexByID[s.id] = sentences.count - 1
+        idByKey[s.key] = s.id
+        scheduleSave()
+    }
+
+    // MARK: Learning
 
     func changeVotes(id: String, upDelta: Int, downDelta: Int) {
         guard let i = indexByID[id] else { return }
@@ -103,28 +168,25 @@ final class SentenceStore {
         scheduleSave()
     }
 
+    /// Learns that the sentence fits (delta > 0) or does not fit (delta < 0) the time `date`.
+    func learnTime(id: String, date: Date, delta: Double) {
+        guard let i = indexByID[id], delta != 0 else { return }
+        var p = sentences[i].time ?? [:]
+        for k in TimeContext.keys(date) {
+            p[k] = min(6, max(-6, (p[k] ?? 0) + delta))
+        }
+        sentences[i].time = p
+        scheduleSave()
+    }
+
     /// Adjusts how well `to` fits as a reply to `from`.
     func link(from: String, to: String, delta: Double) {
         guard from != to, indexByID[from] != nil, indexByID[to] != nil else { return }
         var row = pairs[from] ?? [:]
         let value = min(Tuning.pairMax, max(Tuning.pairMin, (row[to] ?? 0) + delta))
         if abs(value) < 0.05 { row.removeValue(forKey: to) } else { row[to] = value }
-        learnAssoc(from: stems(for: from), to: stems(for: to), delta: delta)
         pairs[from] = row.isEmpty ? nil : row
-        scheduleSave()
-    }
-
-    func remove(_ id: String) {
-        sentences.removeAll { $0.id == id }
-        pairs.removeValue(forKey: id)
-        for (from, row) in pairs {
-            if row[id] != nil {
-                var r = row
-                r.removeValue(forKey: id)
-                pairs[from] = r.isEmpty ? nil : r
-            }
-        }
-        rebuildIndex()
+        learnAssoc(from: stems(for: from), to: stems(for: to), delta: delta)
         scheduleSave()
     }
 
@@ -143,11 +205,25 @@ final class SentenceStore {
         }
     }
 
+    /// Learns how well `reaction` fits messages containing `stems`.
+    func learnReaction(stems: Set<String>, reaction: String, delta: Double) {
+        guard !stems.isEmpty, delta != 0 else { return }
+        let step = delta / Double(stems.count).squareRoot()
+        for w in stems {
+            var row = reactions[w] ?? [:]
+            row[reaction] = min(5, max(-3, (row[reaction] ?? 0) + step))
+            reactions[w] = row
+        }
+        scheduleSave()
+    }
+
+    // MARK: Editing
+
     /// Edits a sentence. If the new text equals another stored sentence, both are merged.
     @discardableResult
     func edit(_ id: String, text: String) -> Bool {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, let i = indexByID[id] else { return false }
+        guard !t.isEmpty, let i = indexByID[id], !sentences[i].isImage else { return false }
         let key = TextTools.key(t)
         if let other = idByKey[key], other != id, let j = indexByID[other] {
             sentences[j].up += sentences[i].up
@@ -176,10 +252,25 @@ final class SentenceStore {
         return true
     }
 
+    func remove(_ id: String) {
+        if let s = sentence(id), let img = s.image { ImageStore.delete(img) }
+        sentences.removeAll { $0.id == id }
+        pairs.removeValue(forKey: id)
+        for (from, row) in pairs where row[id] != nil {
+            var r = row
+            r.removeValue(forKey: id)
+            pairs[from] = r.isEmpty ? nil : r
+        }
+        rebuildIndex()
+        scheduleSave()
+    }
+
     func removeAll() {
+        for s in sentences { if let img = s.image { ImageStore.delete(img) } }
         sentences = []
         pairs = [:]
         assoc = [:]
+        reactions = [:]
         rebuildIndex()
         scheduleSave()
     }
@@ -203,6 +294,7 @@ final class SentenceStore {
             sentences = brain.sentences
             pairs = brain.pairs
             assoc = brain.assoc ?? [:]
+            reactions = brain.reactions ?? [:]
             rebuildIndex()
         } catch {
             let backup = Paths.documents.appendingPathComponent("brain.corrupt.json")
@@ -218,11 +310,10 @@ final class SentenceStore {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
     }
 
-    /// Call on the main thread. `sync` = wait until the file is written (used when going to background).
     func saveNow(sync: Bool = false) {
         saveWork?.cancel()
         saveWork = nil
-        let brain = Brain(version: 2, sentences: sentences, pairs: pairs, assoc: assoc)
+        let brain = Brain(version: 3, sentences: sentences, pairs: pairs, assoc: assoc, reactions: reactions)
         guard let data = try? JSONEncoder().encode(brain) else { return }
         let url = fileURL
         let write = { try? data.write(to: url, options: .atomic) }
@@ -240,14 +331,25 @@ struct ChatMessage: Codable {
     var id: String = UUID().uuidString
     var kind: Kind
     var text: String
-    /// Stored sentence this bubble shows (nil for fragments and notes)
     var sentenceID: String?
     /// For AI bubbles: the user sentences it was a reply to
     var contextIDs: [String] = []
-    /// This bubble's vote: +1, -1 or 0
+    /// Your 👍/👎 on an AI bubble: +1, -1 or 0
     var vote: Int = 0
-    /// When the bubble was posted (nil for messages from older versions)
     var date: Date? = Date()
+    var imageName: String?
+    /// Your tapback on this bubble
+    var userReaction: String?
+    /// The AI's tapback on this bubble
+    var aiReaction: String?
+
+    init(kind: Kind, text: String, sentenceID: String? = nil, contextIDs: [String] = [], imageName: String? = nil) {
+        self.kind = kind
+        self.text = text
+        self.sentenceID = sentenceID
+        self.contextIDs = contextIDs
+        self.imageName = imageName
+    }
 }
 
 final class ChatLog {
@@ -262,7 +364,7 @@ final class ChatLog {
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode([ChatMessage].self, from: data) {
             messages = decoded
-            if messages.count > 300 { messages.removeFirst(messages.count - 300) }
+            if messages.count > 1000 { messages.removeFirst(messages.count - 1000) }
         }
     }
 

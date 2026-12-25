@@ -20,7 +20,7 @@ enum TextTools {
         return set.inverted
     }()
 
-    private static let stopwords: Set<String> = [
+    static let stopwords: Set<String> = [
         "ich", "du", "er", "sie", "es", "wir", "ihr", "mich", "dich", "sich", "mir", "dir", "ihm", "uns",
         "euch", "ihn", "ihnen", "ist", "sind", "bin", "bist", "war", "waren", "habe", "hast", "hat", "haben",
         "hatte", "wird", "werden", "wurde", "kann", "kannst", "konnen", "will", "muss", "soll", "der", "die",
@@ -108,7 +108,7 @@ enum TextTools {
 
     // MARK: - Normalising & similarity
 
-    private static func folded(_ text: String) -> String {
+    static func folded(_ text: String) -> String {
         return text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "de_DE"))
     }
 
@@ -144,6 +144,39 @@ enum TextTools {
     static func dice(_ a: Set<String>, _ b: Set<String>) -> Double {
         if a.isEmpty || b.isEmpty { return 0 }
         return 2.0 * Double(a.intersection(b).count) / Double(a.count + b.count)
+    }
+
+    static var defaultExcluded: [String] { return stopwords.sorted() }
+
+    static func isEmoji(_ c: Character) -> Bool {
+        for sc in c.unicodeScalars {
+            let v = sc.value
+            if (0x1F300...0x1FAFF).contains(v) || (0x2600...0x27BF).contains(v) ||
+               (0x1F000...0x1F2FF).contains(v) || (0x2B00...0x2BFF).contains(v) { return true }
+        }
+        return false
+    }
+
+    /// Words (lower-case) and emojis of a text, for the calendar statistics.
+    static func tokens(_ text: String) -> [String] {
+        var out: [String] = []
+        var word = ""
+        func flush() {
+            if word.count >= 2 { out.append(word.lowercased()) }
+            word = ""
+        }
+        for c in text {
+            if isEmoji(c) {
+                flush()
+                out.append(String(c))
+            } else if c.isLetter || c.isNumber || c == "'" || c == "’" {
+                word.append(c)
+            } else {
+                flush()
+            }
+        }
+        flush()
+        return out
     }
 
     // MARK: - TTS helpers

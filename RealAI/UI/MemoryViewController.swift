@@ -1,11 +1,11 @@
 import UIKit
 
-/// Shows every remembered sentence with the rating it got as an AI reply. Tap = edit or delete, swipe = delete.
+/// Everything the AI remembers. Tap = edit or delete, swipe = delete.
 final class MemoryViewController: UITableViewController {
 
     private let store = SentenceStore.shared
     private var items: [Sentence] = []
-    private let sortControl = UISegmentedControl(items: ["Beste", "Neueste", "Schlechteste"])
+    private let sortControl = UISegmentedControl(items: ["Neueste", "Älteste", "A–Z"])
 
     init() {
         super.init(style: .plain)
@@ -19,16 +19,11 @@ final class MemoryViewController: UITableViewController {
         super.viewDidLoad()
         title = "Gedächtnis"
         sortControl.selectedSegmentIndex = 0
-        sortControl.addTarget(self, action: #selector(sortChanged), for: .valueChanged)
+        sortControl.addTarget(self, action: #selector(reload), for: .valueChanged)
         navigationItem.titleView = sortControl
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 64
         Theme.style(tableView)
-    }
-
-    override func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
-        Theme.styleHeaderFooter(view)
-        (view as? UITableViewHeaderFooterView)?.backgroundView?.backgroundColor = Theme.background
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -36,21 +31,16 @@ final class MemoryViewController: UITableViewController {
         reload()
     }
 
-    @objc private func sortChanged() {
-        reload()
-    }
-
-    private func reload() {
+    @objc private func reload() {
         switch sortControl.selectedSegmentIndex {
-        case 1:
-            items = store.sentences.sorted { $0.created > $1.created }
-        case 2:
-            items = store.sentences.sorted { ($0.score, $1.created) < ($1.score, $0.created) }
-        default:
-            items = store.sentences.sorted { ($0.score, $0.created) > ($1.score, $1.created) }
+        case 1: items = store.sentences.sorted { $0.created < $1.created }
+        case 2: items = store.sentences.sorted {
+            if $0.isImage != $1.isImage { return !$0.isImage }
+            return $0.text.localizedCaseInsensitiveCompare($1.text) == .orderedAscending
+        }
+        default: items = store.sentences.sorted { $0.created > $1.created }
         }
         tableView.reloadData()
-
         if items.isEmpty {
             let label = UILabel()
             label.text = "Noch nichts gespeichert.\nSchreib im Chat etwas."
@@ -58,21 +48,22 @@ final class MemoryViewController: UITableViewController {
             label.textAlignment = .center
             label.textColor = Theme.secondary
             tableView.backgroundView = label
-            tableView.separatorStyle = .none
         } else {
             tableView.backgroundView = nil
-            tableView.separatorStyle = .singleLine
         }
     }
 
-    // MARK: Table
+    override func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
+        Theme.styleHeaderFooter(view)
+        (view as? UITableViewHeaderFooterView)?.backgroundView?.backgroundColor = Theme.background
+    }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         return items.count
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        return items.isEmpty ? nil : "\(items.count) Sätze gespeichert"
+        return items.isEmpty ? nil : "\(items.count) Einträge"
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -80,17 +71,14 @@ final class MemoryViewController: UITableViewController {
         let s = items[indexPath.row]
         Theme.style(cell)
         cell.textLabel?.numberOfLines = 0
-        cell.textLabel?.text = s.text
-        cell.detailTextLabel?.numberOfLines = 0
-        let sign = s.score > 0 ? "+" : ""
-        var detail = "Bewertung \(sign)\(s.score)  (👍 \(s.up)  👎 \(s.down))  ·  \(s.uses)× benutzt"
-        if s.score <= Tuning.muteBelow {
-            detail += "  ·  stummgeschaltet"
-            cell.detailTextLabel?.textColor = Theme.destructive
+        if let name = s.image {
+            cell.textLabel?.text = "📷 Bild"
+            cell.imageView?.image = ImageStore.load(name)
+            cell.imageView?.contentMode = .scaleAspectFill
         } else {
-            cell.detailTextLabel?.textColor = Theme.secondary
+            cell.textLabel?.text = s.text
         }
-        cell.detailTextLabel?.text = detail
+        cell.detailTextLabel?.text = "\(s.uses)× benutzt · 👍 \(s.up) 👎 \(s.down)"
         cell.accessoryType = .disclosureIndicator
         return cell
     }
@@ -98,10 +86,10 @@ final class MemoryViewController: UITableViewController {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let s = items[indexPath.row]
-        let sheet = UIAlertController(title: nil, message: s.text, preferredStyle: .alert)
-        sheet.addAction(UIAlertAction(title: "Bearbeiten", style: .default) { [weak self] _ in
-            self?.editSentence(s)
-        })
+        let sheet = UIAlertController(title: nil, message: s.isImage ? "Bild" : s.text, preferredStyle: .alert)
+        if !s.isImage {
+            sheet.addAction(UIAlertAction(title: "Bearbeiten", style: .default) { [weak self] _ in self?.editSentence(s) })
+        }
         sheet.addAction(UIAlertAction(title: "Löschen", style: .destructive) { [weak self] _ in
             self?.store.remove(s.id)
             self?.reload()
