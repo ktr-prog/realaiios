@@ -14,6 +14,35 @@ enum LLMError: Error {
 /// Set to true to stop a running generation (read from llama.cpp's worker threads).
 var llamaAbortRequested = false
 
+/// Last log lines from llama.cpp (shown when loading fails).
+var llamaLogLines: [String] = []
+private let llamaLogLock = NSLock()
+
+func llamaRecentErrors() -> String {
+    llamaLogLock.lock()
+    defer { llamaLogLock.unlock() }
+    let interesting = llamaLogLines.filter { $0.range(of: "error|fail|unknown|unsupported|cannot|mmap|memory", options: [.regularExpression, .caseInsensitive]) != nil }
+    return (interesting.isEmpty ? Array(llamaLogLines.suffix(3)) : Array(interesting.suffix(4))).joined(separator: "\n")
+}
+
+/// Checks whether iOS lets the app map the whole model file into its address space.
+func probeMapping(_ url: URL) -> String? {
+    let fd = open(url.path, O_RDONLY)
+    guard fd >= 0 else { return "Datei kann nicht geöffnet werden (errno \(errno))." }
+    defer { close(fd) }
+    var st = stat()
+    guard fstat(fd, &st) == 0 else { return "Dateigröße unbekannt." }
+    let size = Int(st.st_size)
+    let p = mmap(nil, size, PROT_READ, MAP_PRIVATE, fd, 0)
+    if p == MAP_FAILED {
+        let gb = String(format: "%.1f", Double(size) / 1_073_741_824)
+        return "iOS erlaubt der App nicht, die \(gb)-GB-Datei einzublenden (mmap: \(String(cString: strerror(errno)))). " +
+               "Auf diesem iPhone ist der Adressraum für Apps zu klein für dieses Modell."
+    }
+    munmap(p, size)
+    return nil
+}
+
 #if HAVE_LLAMA
 
 /// Thin wrapper around llama.cpp, tuned for 2 GB devices (CPU only). Use it from one queue.
@@ -32,16 +61,26 @@ final class LlamaEngine {
     init(path: String, contextSize: Int32 = 1536) throws {
         self.contextSize = contextSize
         if !LlamaEngine.backendReady {
+            llama_log_set({ _, text, _ in
+                guard let text = text else { return }
+                let line = String(cString: text).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !line.isEmpty else { return }
+                llamaLogLock.lock()
+                llamaLogLines.append(line)
+                if llamaLogLines.count > 60 { llamaLogLines.removeFirst(llamaLogLines.count - 60) }
+                llamaLogLock.unlock()
+            }, nil)
             llama_backend_init()
             LlamaEngine.backendReady = true
         }
+        if let problem = probeMapping(URL(fileURLWithPath: path)) { throw AppError(problem) }
         var mp = llama_model_default_params()
         mp.n_gpu_layers = 0
         mp.load_mode = LLAMA_LOAD_MODE_MMAP   // weights stay in the file; iOS can drop and re-read pages
         mp.lazy_mode = LLAMA_LAZY_MODE_ON     // large marked tensors (per-layer embeddings) read on demand
         mp.use_extra_bufts = false            // no repacked copies of the weights in RAM
         guard let m = llama_model_load_from_file(path, mp) else {
-            throw AppError("Das Modell konnte nicht geladen werden (zu wenig Speicher oder Datei defekt).")
+            throw AppError("Das Modell konnte nicht geladen werden.\n" + llamaRecentErrors())
         }
         model = m
 
@@ -51,7 +90,7 @@ final class LlamaEngine {
         guard let context = c else {
             llama_model_free(m)
             model = nil
-            throw AppError("Für das Modell ist nicht genug Arbeitsspeicher frei. Schließ andere Apps oder starte das iPhone neu.")
+            throw AppError("Für das Modell ist nicht genug Arbeitsspeicher frei.\n" + llamaRecentErrors())
         }
         ctx = context
         vocab = llama_model_get_vocab(m)
