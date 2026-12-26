@@ -28,7 +28,8 @@ final class LlamaEngine {
         }
         var mp = llama_model_default_params()
         mp.n_gpu_layers = 0
-        mp.use_mmap = true
+        mp.load_mode = LLAMA_LOAD_MODE_MMAP      // map the file instead of copying it into RAM
+        mp.lazy_mode = LLAMA_LAZY_MODE_ON        // read large marked tensors (e.g. per-layer embeddings) on demand
         guard let m = llama_model_load_from_file(path, mp) else {
             throw AppError("Das Modell konnte nicht geladen werden (zu wenig Speicher oder Datei defekt).")
         }
@@ -88,6 +89,9 @@ final class LlamaEngine {
 
     func format(_ turns: [LLMTurn]) -> String {
         let template = llama_model_chat_template(model, nil)
+        if let t = template, String(cString: t).contains("<|turn>") {
+            return LlamaEngine.gemma4Format(turns)   // not among llama.cpp's built-in templates
+        }
         let cStrings = turns.map { (strdup($0.role)!, strdup($0.content)!) }
         defer { for (a, b) in cStrings { free(a); free(b) } }
         var messages = cStrings.map { llama_chat_message(role: UnsafePointer($0.0), content: UnsafePointer($0.1)) }
@@ -99,6 +103,16 @@ final class LlamaEngine {
         }
         if n < 0 { return LlamaEngine.gemmaFallbackFormat(turns) }
         return String(decoding: buf.prefix(Int(n)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    /// Gemma 4 chat format (as in Google's template, thinking off). BOS is added by the tokenizer.
+    static func gemma4Format(_ turns: [LLMTurn]) -> String {
+        var out = ""
+        for t in turns {
+            let role = t.role == "assistant" ? "model" : t.role
+            out += "<|turn>\(role)\n\(t.content.trimmingCharacters(in: .whitespacesAndNewlines))<turn|>\n"
+        }
+        return out + "<|turn>model\n<|channel>thought\n<channel|>"
     }
 
     /// Gemma-style turns, used if the model's own template is not supported.

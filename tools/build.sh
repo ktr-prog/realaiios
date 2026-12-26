@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 
 build() {  # $1 = spec, $2 = log
   rm -rf build RealAI.xcodeproj
+  sleep 2
   xcodegen generate --spec "$1" || return 1
   xcodebuild -project RealAI.xcodeproj -scheme RealAI -configuration Release -sdk iphoneos \
     -destination 'generic/platform=iOS' -derivedDataPath build \
