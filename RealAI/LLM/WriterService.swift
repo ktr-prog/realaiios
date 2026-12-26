@@ -6,14 +6,15 @@ final class WriterService: NSObject, URLSessionDownloadDelegate {
     static let shared = WriterService()
     static let didChange = Notification.Name("WriterServiceDidChange")
 
-    static let fileName = "k-AI-schreiber-1.2b.gguf"
-    static let oldFileName = "k-AI-schreiber.gguf"      // the 350M extract model (copied instead of rewriting)
-    static let modelDescription = "LFM2.5-1.2B-Instruct (Liquid AI)"
+    static let fileName = "k-AI-schreiber-350m.gguf"
+    /// earlier writing models: the extract model (copied text) and the 1.2B model (too slow)
+    static let oldFileNames = ["k-AI-schreiber.gguf", "k-AI-schreiber-1.2b.gguf"]
+    static let modelDescription = "LFM2.5-350M (Liquid AI)"
     static let downloadURLs = [
-        URL(string: "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-Q4_K_M.gguf")!,
-        URL(string: "https://huggingface.co/unsloth/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-Q4_K_M.gguf")!,
+        URL(string: "https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF/resolve/main/LFM2.5-350M-Q8_0.gguf")!,
+        URL(string: "https://huggingface.co/LiquidAI/LFM2.5-350M-GGUF/resolve/main/LFM2.5-350M-Q4_K_M.gguf")!,
     ]
-    static let approxSize = "ca. 730 MB"
+    static let approxSize = "ca. 380 MB"
     static let backgroundSessionID = "de.realai.ios.writer-download"
 
     static var standardURL: URL { return Paths.documents.appendingPathComponent(fileName) }
@@ -46,7 +47,9 @@ final class WriterService: NSObject, URLSessionDownloadDelegate {
 
     private override init() {
         super.init()
-        try? FileManager.default.removeItem(at: Paths.documents.appendingPathComponent(WriterService.oldFileName))
+        for old in WriterService.oldFileNames {
+            try? FileManager.default.removeItem(at: Paths.documents.appendingPathComponent(old))
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning),
                                                name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         session.getAllTasks { [weak self] tasks in
@@ -75,7 +78,7 @@ final class WriterService: NSObject, URLSessionDownloadDelegate {
     var modelURL: URL? {
         let u = WriterService.standardURL
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: u.path),
-              let n = attrs[.size] as? NSNumber, n.int64Value > 300_000_000 else { return nil }
+              let n = attrs[.size] as? NSNumber, n.int64Value > 150_000_000 else { return nil }
         return u
     }
 

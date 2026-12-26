@@ -232,7 +232,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             cell.textLabel?.text =
                 "Real AI antwortet nur mit Sätzen und Bildern, die du ihr gegeben hast, und lernt aus deinem Feedback. " +
                 "Alles bleibt auf diesem Gerät (Ordner „Real AI“ in der Dateien-App).\n\n" +
-                "Bedeutungs-Modell: multilingual-e5-small (MIT-Lizenz). Schreib-Modell: LFM2.5-1.2B-Instruct von Liquid AI (LFM Open License v1.0). Beide laufen über llama.cpp. Stimme optional: Supertonic 3 von Supertone (Open-RAIL-M). " +
+                "Bedeutungs-Modell: multilingual-e5-small (MIT-Lizenz). Schreib-Modell: LFM2.5-350M von Liquid AI (LFM Open License v1.0). Beide laufen über llama.cpp. Stimme optional: Supertonic 3 von Supertone (Open-RAIL-M). " +
                 "Idee und ursprüngliche Logik: „Real AI (text)“ von Oblivionburn."
             cell.selectionStyle = .none
         }
@@ -241,7 +241,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
 
     @objc private func speechSwitchChanged(_ sender: UISwitch) {
         Settings.speechEnabled = sender.isOn
-        if !sender.isOn { speech.stop() }
+        if !sender.isOn { speech.stop() } else { speech.warmUp() }
     }
 
     @objc private func modelSwitchChanged(_ sender: UISwitch) {

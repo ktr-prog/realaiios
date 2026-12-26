@@ -117,7 +117,7 @@ final class MeaningModel {
     }
 }
 
-/// Writing model (LFM2.5-1.2B-Instruct): reads your message and writes short notes as JSON
+/// Writing model (LFM2.5-350M): reads your message and writes short notes as JSON
 /// (mood, what you mean, memories). Greedy decoding, CPU only. Use it from one queue.
 final class WriterModel {
     static let isAvailable = true

@@ -1,7 +1,7 @@
 import Foundation
 
 // Supertonic 3 on-device text-to-speech (German), based on the published ONNX pipeline:
-//   text -> duration_predictor -> text_encoder -> vector_estimator (8 denoising steps) -> vocoder -> 44.1 kHz audio
+//   text -> duration_predictor -> text_encoder -> vector_estimator (5 denoising steps) -> vocoder -> 44.1 kHz audio
 // Model weights: OpenRAIL-M license (Supertone Inc.). Output is machine-generated speech.
 //
 // The ONNX part only exists when the ONNX Runtime package is linked. Without it
@@ -157,7 +157,7 @@ final class SupertonicEngine {
     private let styleTTL: Style
     private let styleDP: Style
 
-    private let totalSteps = 8
+    private let totalSteps = 5      // Supertonic's default; fewer steps = faster start
     private let speed: Float = 1.05
     private let silenceSeconds: Float = 0.3
 
@@ -259,6 +259,14 @@ final class SupertonicEngine {
         return WAV.encode(samples, sampleRate: config.sampleRate)
     }
 
+    /// One piece of text as its own short WAV (with a small pause at the end).
+    func synthesizeChunkWAV(_ text: String) throws -> Data {
+        var samples = try autoreleasepool { try synthesizeChunk(text) }
+        guard !samples.isEmpty else { throw AppError("Keine Sprachdaten erzeugt.") }
+        samples.append(contentsOf: [Float](repeating: 0, count: Int(0.12 * Float(config.sampleRate))))
+        return WAV.encode(samples, sampleRate: config.sampleRate)
+    }
+
     private func synthesizeChunk(_ text: String) throws -> [Float] {
         let ids = processor.encode(text, lang: "de")
         guard !ids.isEmpty else { return [] }
@@ -337,6 +345,10 @@ final class SupertonicEngine {
     }
 
     func synthesizeWAV(_ text: String) throws -> Data {
+        throw AppError("ONNX Runtime ist in diesem Build nicht enthalten.")
+    }
+
+    func synthesizeChunkWAV(_ text: String) throws -> Data {
         throw AppError("ONNX Runtime ist in diesem Build nicht enthalten.")
     }
 }

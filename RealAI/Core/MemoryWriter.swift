@@ -52,9 +52,13 @@ final class MemoryWriter {
     - Erfinde nichts. Schreib nur auf, was wirklich in der Nachricht steht.
     - Begrüßungen, Smalltalk und reine Fragen sind keine Erinnerungen. Dann ist "erinnerungen": [].
 
-    Beispiel:
+    Beispiele:
     Nachricht: "boah mein chef hat mich vor allen angeschrien 😡"
     {"stimmung": "wütend", "anliegen": "User ärgert sich über seinen Chef.", "erinnerungen": [{"kategorie": "Erlebnisse", "text": "User wurde von seinem Chef vor allen angeschrien"}]}
+    Nachricht: "hey was geht"
+    {"stimmung": "locker", "anliegen": "User begrüßt die KI.", "erinnerungen": []}
+    Nachricht: "ich hasse es wenn man mich unterbricht, mein hund bello ist da besser erzogen 😅"
+    {"stimmung": "genervt", "anliegen": "User mag es nicht, unterbrochen zu werden.", "erinnerungen": [{"kategorie": "Grenzen", "text": "User will nicht unterbrochen werden"}, {"kategorie": "Personen", "text": "User hat einen Hund namens Bello"}]}
     """
 
     /// The part that changes: today's date and your corrections.
@@ -82,6 +86,8 @@ final class MemoryWriter {
     }
 
     private static let firstPerson: Set<String> = ["ich", "mir", "mich", "mein", "meine", "meinen", "meinem", "meiner", "meins", "wir", "uns", "unser"]
+    /// "User schrieb …" is a quote, not a summary
+    private static let reported: Set<String> = ["schrieb", "schreibt", "sagt", "sagte", "meint", "meinte", "fragt", "fragte", "erwahnt", "erwahnte", "nachricht"]
     private static let filler: Set<String> = ["user", "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer",
                                               "und", "oder", "aber", "mit", "von", "vor", "nach", "bei", "auf", "für", "fuer", "über", "ueber",
                                               "uber", "fur", "hat", "hatte", "ist", "war", "wird", "sich", "seine", "seinen", "seinem", "seiner", "sein",
@@ -89,9 +95,9 @@ final class MemoryWriter {
 
     /// Word stems of the example in the instructions (to catch notes copied from it).
     private static let promptStems: Set<String> = {
-        let example = fixedPrompt.components(separatedBy: "Beispiel:").last ?? ""
+        let example = fixedPrompt.components(separatedBy: "Beispiele:").last ?? ""
         return Set(words(example).filter { $0.count >= 3 && !filler.contains($0) }.map { String($0.prefix(4)) })
-            .subtracting(["stim", "anli", "erin", "kate", "text", "nach", "erle"])
+            .subtracting(["stim", "anli", "erin", "kate", "text", "nach", "erle", "gren", "pers", "lock", "begr"])
     }()
 
     private static func words(_ text: String) -> [String] {
@@ -110,7 +116,7 @@ final class MemoryWriter {
                 out.append("▫️ verworfen (nicht in eigenen Worten): \(n.text)")
                 return false
             }
-            if w.contains(where: { firstPerson.contains($0) }) {
+            if w.contains(where: { firstPerson.contains($0) || reported.contains($0) }) {
                 out.append("▫️ verworfen (abgeschrieben): \(n.text)")
                 return false
             }

@@ -1,9 +1,8 @@
 import UIKit
 import AVFoundation
 
-/// Reads AI replies aloud. Voice is chosen in Settings: the iOS system voice (de-DE) or Supertonic 3
-/// (on-device model). There is no silent switch: if Supertonic is chosen and fails, it says so.
-final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
+/// Reads AI replies aloud with Supertonic 3 (voice M3, on the device). No iOS voice, no silent fallback.
+final class SpeechManager: NSObject, AVAudioPlayerDelegate {
     static let shared = SpeechManager()
     static let started = Notification.Name("SpeechStarted")
     static let finished = Notification.Name("SpeechFinished")
@@ -19,7 +18,6 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         case failed(String)
     }
 
-    private let synthesizer = AVSpeechSynthesizer()
     private var player: AVAudioPlayer?
     private let queue = DispatchQueue(label: "realai.tts", qos: .userInitiated)
     private var engine: SupertonicEngine?      // only on `queue`
@@ -31,7 +29,6 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
 
     private override init() {
         super.init()
-        synthesizer.delegate = self
         NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning),
                                                name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
     }
@@ -39,7 +36,6 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
     /// Only Supertonic (voice M3) – no iOS voice.
     var useSupertonic: Bool { return true }
 
-    var isSpeaking: Bool { return synthesizer.isSpeaking || (player?.isPlaying ?? false) }
 
     var status: Status {
         if !SupertonicEngine.isAvailable { return .notInBuild }
@@ -134,34 +130,78 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         notify()
     }
 
-    // MARK: Speaking
+    // MARK: Speaking (sentence by sentence; the first one starts as soon as it is ready)
 
-    func stop() {
-        token += 1
-        synthesizer.stopSpeaking(at: .immediate)
-        if player != nil {
-            player?.stop()
-            player = nil
-            NotificationCenter.default.post(name: SpeechManager.finished, object: nil)
+    private final class Job {
+        let id: Int
+        let text: String
+        var parts: [Data?]
+        var next = 0
+        var wantPlay = false
+        var started = false
+        init(id: Int, text: String, count: Int) {
+            self.id = id
+            self.text = text
+            parts = [Data?](repeating: nil, count: count)
         }
     }
 
-    func speak(_ text: String) {
-        stop()
+    private var job: Job?
+    private var jobCounter = 0
+    private let activeLock = NSLock()
+    private var activeJobID = 0
+
+    private func isActive(_ id: Int) -> Bool {
+        activeLock.lock()
+        defer { activeLock.unlock() }
+        return activeJobID == id
+    }
+
+    private func setActive(_ id: Int) {
+        activeLock.lock()
+        activeJobID = id
+        activeLock.unlock()
+    }
+
+    /// First sentence alone (so speaking starts early), the rest in larger pieces.
+    static func pieces(_ text: String) -> [String] {
+        let segs = TextTools.segments(from: text).map { $0.text }.filter { !$0.isEmpty }
+        guard let first = segs.first else { return [text] }
+        let rest = segs.dropFirst().joined(separator: " ")
+        return [first] + (rest.isEmpty ? [] : TextTools.ttsChunks(rest))
+    }
+
+    var isSpeaking: Bool {
+        if player?.isPlaying ?? false { return true }
+        if let j = job, j.wantPlay, j.next < j.parts.count { return true }
+        return false
+    }
+
+    /// Loads the voice model ahead of time, so the first reply does not wait for it.
+    func warmUp() {
+        guard Settings.speechEnabled, case .ready = status else { return }
+        let voice = Settings.voiceID
+        queue.async { [weak self] in
+            guard let self = self, self.engine == nil else { return }
+            self.engine = try? SupertonicEngine(voiceID: voice)
+            self.engineVoice = self.engine == nil ? nil : voice
+        }
+    }
+
+    /// Starts computing the speech for a reply while the typing bubble is still shown.
+    func prepare(_ text: String) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        speakSupertonic(clean)
+        guard !clean.isEmpty, Settings.speechEnabled, case .ready = status else { return }
+        if let j = job, j.text == clean { return }
+        _ = startJob(clean)
     }
 
-    private func speakSupertonic(_ text: String) {
-        switch status {
-        case .ready: break
-        case .notInBuild: fail("Supertonic ist in diesem Build nicht enthalten."); return
-        case .notInstalled: fail("Die Supertonic-Stimme ist noch nicht geladen (Einstellungen › Vorlesen)."); return
-        case .downloading: fail("Die Supertonic-Stimme wird noch geladen."); return
-        case .failed(let e): fail(e); return
-        }
-        let myToken = token
+    private func startJob(_ text: String) -> Job {
+        jobCounter += 1
+        let pieces = SpeechManager.pieces(text)
+        let j = Job(id: jobCounter, text: text, count: pieces.count)
+        job = j
+        setActive(j.id)
         let voice = Settings.voiceID
         queue.async { [weak self] in
             guard let self = self else { return }
@@ -171,60 +211,89 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                     self.engineVoice = voice
                 }
                 guard let engine = self.engine else { return }
-                let wav = try engine.synthesizeWAV(text)
-                DispatchQueue.main.async {
-                    if myToken == self.token { self.play(wav) }
+                for (i, piece) in pieces.enumerated() {
+                    guard self.isActive(j.id) else { return }
+                    let wav = try engine.synthesizeChunkWAV(piece)
+                    DispatchQueue.main.async {
+                        j.parts[i] = wav
+                        self.advance(j)
+                    }
                 }
             } catch {
                 self.engine = nil
                 self.engineVoice = nil
                 DispatchQueue.main.async {
-                    self.fail("Supertonic-Fehler: \(error.localizedDescription)")
+                    guard self.job === j else { return }
+                    self.job = nil
+                    if j.wantPlay { self.fail("Supertonic-Fehler: \(error.localizedDescription)") }
                 }
             }
         }
+        return j
     }
 
-    private func play(_ wav: Data) {
+    func stop() {
+        token += 1
+        setActive(0)
+        job = nil
+        stopPlayer()
+    }
+
+    private func stopPlayer() {
+        if player != nil {
+            player?.stop()
+            player = nil
+            NotificationCenter.default.post(name: SpeechManager.finished, object: nil)
+        }
+    }
+
+    func speak(_ text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        switch status {
+        case .ready: break
+        case .notInBuild: fail("Supertonic ist in diesem Build nicht enthalten."); return
+        case .notInstalled: fail("Die Supertonic-Stimme ist noch nicht geladen (Einstellungen › Vorlesen)."); return
+        case .downloading: fail("Die Supertonic-Stimme wird noch geladen."); return
+        case .failed(let e): fail(e); return
+        }
+        stopPlayer()
+        let j: Job
+        if let existing = job, existing.text == clean, existing.next == 0 { j = existing } else { j = startJob(clean) }
+        j.wantPlay = true
+        advance(j)
+    }
+
+    private func advance(_ j: Job) {
+        guard job === j, j.wantPlay, player == nil, j.next < j.parts.count, let data = j.parts[j.next] else { return }
+        j.next += 1
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
-            let p = try AVAudioPlayer(data: wav)
+            let p = try AVAudioPlayer(data: data)
             p.delegate = self
             p.prepareToPlay()
             p.play()
             player = p
-            NotificationCenter.default.post(name: SpeechManager.started, object: nil)
+            if !j.started {
+                j.started = true
+                NotificationCenter.default.post(name: SpeechManager.started, object: nil)
+            }
         } catch {
+            job = nil
             fail("Wiedergabe fehlgeschlagen: \(error.localizedDescription)")
         }
     }
 
-    private func speakSystem(_ text: String) {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [])
-        try? session.setActive(true)
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "de-DE")
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        synthesizer.speak(utterance)
-    }
-
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        if self.player === player { self.player = nil }
-        NotificationCenter.default.post(name: SpeechManager.finished, object: nil)
-    }
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        NotificationCenter.default.post(name: SpeechManager.started, object: nil)
-    }
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        NotificationCenter.default.post(name: SpeechManager.finished, object: nil)
-    }
-
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        guard self.player === player else { return }
+        self.player = nil
+        if let j = job, j.wantPlay, j.next < j.parts.count {
+            advance(j)          // next sentence (or wait until it is computed)
+            return
+        }
+        job = nil
         NotificationCenter.default.post(name: SpeechManager.finished, object: nil)
     }
 }

@@ -665,9 +665,20 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private func showReply(_ s: Sentence, context: [String], token: Int, thoughtID: String? = nil, completion: (() -> Void)?) {
         let duration = typingDuration(for: s)
         if duration > 0 { setTyping(true) }
+        // the voice starts computing while the AI is still "typing"
+        if Settings.speechEnabled, !s.isImage { speech.prepare(s.text) }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             guard let self = self, token == self.replyToken else { return }
             self.setTyping(false)
+            // never two AI texts in a row: a text reply needs a message of yours right before it,
+            // a picture may follow the reply once
+            let last = self.log.messages.last(where: { $0.kind != .note })
+            if let last = last, last.kind == .ai {
+                if !s.isImage || last.imageName != nil || last.sentenceID == s.id {
+                    completion?()
+                    return
+                }
+            }
             if !s.isImage { self.talk(for: min(4, 0.4 + Double(s.text.count) * 0.05)) }
             var m = ChatMessage(kind: .ai, text: s.text, sentenceID: s.id, contextIDs: context, imageName: s.image)
             m.thoughtID = thoughtID
