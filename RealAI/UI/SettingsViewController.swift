@@ -48,6 +48,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         case .notInBuild: return "Nicht im Build"
         case .notDownloaded: return "Laden (\(LLMService.approxSize))"
         case .importing: return "Wird importiert …"
+        case .preparing(let p): return "Wird vorbereitet … \(Int(p * 100)) %"
         case .downloading(let p): return "Lädt … \(Int(p * 100)) %"
         case .ready: return "Bereit"
         case .failed: return "Fehler – tippen"
@@ -210,6 +211,8 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             simpleAlert("Nicht verfügbar", "Dieser Build enthält kein Sprachmodell.")
         case .importing:
             simpleAlert("Import läuft", "Bitte warten, die Datei wird kopiert.")
+        case .preparing:
+            simpleAlert("Vorbereitung läuft", "k-AI wird einmalig für dein iPhone umgebaut. Bitte die App geöffnet lassen.")
         case .notDownloaded, .failed:
             let a = UIAlertController(title: "\(LLMService.displayName) laden?",
                                       message: "Etwa \(LLMService.approxSize) von Hugging Face. Am besten im WLAN, mit genug freiem Speicher. App bitte geöffnet lassen.",
@@ -235,13 +238,17 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             simpleAlert("Nicht verfügbar", "Dieser Build enthält kein Sprachmodell.")
             return
         }
-        let picker = UIDocumentPickerViewController(documentTypes: ["de.realai.gguf", "public.data"], in: .import)
+        let picker = UIDocumentPickerViewController(documentTypes: ["de.realai.gguf", "de.realai.ple", "public.data"], in: .import)
         picker.delegate = self
+        picker.allowsMultipleSelection = true
         present(picker, animated: true, completion: nil)
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        if let url = urls.first { llm.importModel(from: url) }
+        // the model first, then its side file
+        for url in urls.sorted(by: { $0.pathExtension.lowercased() == "gguf" && $1.pathExtension.lowercased() != "gguf" }) {
+            llm.importModel(from: url)
+        }
     }
 
     private func shareModel(from cell: UIView?) {
@@ -249,7 +256,8 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             simpleAlert("Kein Modell", "Lade oder importiere zuerst das Modell.")
             return
         }
-        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        _ = url
+        let sheet = UIActivityViewController(activityItems: llm.shareURLs, applicationActivities: nil)
         sheet.popoverPresentationController?.sourceView = cell ?? view
         sheet.popoverPresentationController?.sourceRect = (cell ?? view).bounds
         present(sheet, animated: true, completion: nil)

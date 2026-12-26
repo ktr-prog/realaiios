@@ -19,7 +19,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     /// "Open in Real AI" / AirDrop of a .gguf model file.
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        guard url.pathExtension.lowercased() == "gguf" else { return false }
+        guard ["gguf", "ple"].contains(url.pathExtension.lowercased()) else { return false }
         LLMService.shared.importModel(from: url)
         return true
     }

@@ -19,6 +19,7 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
         case notDownloaded
         case downloading(Double)
         case importing
+        case preparing(Double)
         case ready
         case failed(String)
     }
@@ -29,7 +30,11 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
     private var task: URLSessionDownloadTask?
     private var resumeData: Data?
     private var progress: Double = 0
-    private var importing = false
+    private var importCount = 0
+    private var importing: Bool { return importCount > 0 }
+    private var preparing = false
+    private var prepareProgress: Double = 0
+    private var cachedState: (key: String, state: PLESplitter.State)?
     private(set) var lastError: String?
     private(set) var busy = false
     private var generating = false
@@ -50,6 +55,9 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
     private override init() {
         super.init()
         migrateOldLocation()
+        if PLESplitter.wasInterrupted {
+            lastError = "Die Vorbereitung des Modells wurde unterbrochen. Bitte das Modell neu laden oder importieren."
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(memoryWarning),
                                                name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
         // a download may still be running from before (background session)
@@ -75,6 +83,73 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
     }
 
     var isDownloaded: Bool { return modelURL != nil }
+
+    /// Files to share: the model and, if present, its side file.
+    var shareURLs: [URL] {
+        guard let m = modelURL else { return [] }
+        let side = PLESplitter.sideURL(for: m)
+        return FileManager.default.fileExists(atPath: side.path) ? [m, side] : [m]
+    }
+
+    /// Whether the per-layer table still has to be moved out of the model file (cached per file size/date).
+    var modelState: PLESplitter.State {
+        guard let url = modelURL else { return .notNeeded }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let sideOK = PLESplitter.isValidSideFile(PLESplitter.sideURL(for: url))
+        let key = "\(url.lastPathComponent)|\((attrs?[.size] as? NSNumber)?.int64Value ?? 0)|\((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)|\(sideOK)"
+        if let c = cachedState, c.key == key { return c.state }
+        let state = PLESplitter.state(model: url)
+        cachedState = (key, state)
+        return state
+    }
+
+    private var needsPreparation: Bool {
+        if case .needed = modelState { return true }
+        return false
+    }
+
+    /// Moves the big per-layer table into k-AI.ple (once). Runs on the model queue, shows progress.
+    func prepareIfNeeded() {
+        guard !preparing, !importing, task == nil, let url = modelURL, needsPreparation else { return }
+        preparing = true
+        prepareProgress = 0
+        lastError = nil
+        notify()
+        let app = UIApplication.shared
+        app.isIdleTimerDisabled = true
+        var bgTask = UIBackgroundTaskIdentifier.invalid
+        bgTask = app.beginBackgroundTask {
+            app.endBackgroundTask(bgTask)
+            bgTask = .invalid
+        }
+        queue.async { [weak self] in
+            self?.engine = nil
+            var error: String?
+            var last = 0.0
+            do {
+                try PLESplitter.split(model: url) { p in
+                    if p - last > 0.005 || p >= 1 {
+                        last = p
+                        DispatchQueue.main.async {
+                            self?.prepareProgress = p
+                            self?.notify()
+                        }
+                    }
+                }
+                try? FileManager.default.removeItem(at: LLMService.stateURL)
+            } catch let e {
+                error = e.localizedDescription
+            }
+            DispatchQueue.main.async {
+                self?.preparing = false
+                self?.cachedState = nil
+                self?.lastError = error
+                app.isIdleTimerDisabled = false
+                if bgTask != .invalid { app.endBackgroundTask(bgTask) }
+                self?.notify()
+            }
+        }
+    }
 
     private static func size(_ url: URL) -> Int64? {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
@@ -110,15 +185,31 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
 
     /// Imports a model file (from the Files app, AirDrop or "Open in"). Runs the copy in the background.
     func importModel(from url: URL) {
-        guard !importing else { return }
-        importing = true
+        importCount += 1
         lastError = nil
         notify()
         let secured = url.startAccessingSecurityScopedResource()
         queue.async { [weak self] in
             defer { if secured { url.stopAccessingSecurityScopedResource() } }
             var error: String?
-            if !LLMService.isGGUF(url) {
+            if url.pathExtension.lowercased() == "ple" {
+                if PLESplitter.isValidSideFile(url) {
+                    let dest = PLESplitter.sideURL(for: LLMService.standardURL)
+                    let fm = FileManager.default
+                    do {
+                        if url.standardizedFileURL != dest.standardizedFileURL {
+                            try? fm.removeItem(at: dest)
+                            let inSandbox = url.path.hasPrefix(NSHomeDirectory()) || url.path.contains("/tmp/")
+                            if inSandbox { try fm.moveItem(at: url, to: dest) } else { try fm.copyItem(at: url, to: dest) }
+                        }
+                        LLMService.excludeFromBackup(dest)
+                    } catch let e {
+                        error = "Import fehlgeschlagen: \(e.localizedDescription)"
+                    }
+                } else {
+                    error = "Das ist keine k-AI-Hilfsdatei."
+                }
+            } else if !LLMService.isGGUF(url) {
                 error = "Das ist keine GGUF-Modelldatei."
             } else {
                 self?.engine = nil
@@ -138,9 +229,11 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
                 }
             }
             DispatchQueue.main.async {
-                self?.importing = false
+                self?.importCount -= 1
+                self?.cachedState = nil
                 self?.lastError = error
                 self?.notify()
+                if error == nil, self?.importCount == 0 { self?.prepareIfNeeded() }
             }
         }
     }
@@ -150,6 +243,7 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
     var status: Status {
         if !LlamaEngine.isAvailable { return .notInBuild }
         if importing { return .importing }
+        if preparing { return .preparing(prepareProgress) }
         if task != nil { return .downloading(progress) }
         if let e = lastError { return .failed(e) }
         return isDownloaded ? .ready : .notDownloaded
@@ -157,7 +251,10 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
 
     /// True when chat replies should come from the language model.
     var isUsable: Bool {
-        return LlamaEngine.isAvailable && Settings.llmEnabled && task == nil && !importing && isDownloaded
+        guard LlamaEngine.isAvailable, Settings.llmEnabled, task == nil, !importing, !preparing, isDownloaded else { return false }
+        if case .done = modelState { return true }
+        if case .notNeeded = modelState { return true }
+        return false
     }
 
     private func notify() {
@@ -175,6 +272,7 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
 
     /// Loads the model (restoring the saved conversation state) and pre-computes the system prompt.
     func warmUp(facts: String) {
+        if needsPreparation { prepareIfNeeded(); return }
         guard isUsable, let url = modelURL, !busy else { return }
         let system = Persona.turns(messages: [], start: 0, facts: facts)
         busy = true
@@ -195,6 +293,16 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
 
     private func loadEngineIfNeeded(_ url: URL) throws {
         if engine != nil { return }
+        switch PLESplitter.state(model: url) {
+        case .done:
+            setenv("LLAMA_PLE_SIDECAR", PLESplitter.sideURL(for: url).path, 1)
+        case .missingSideFile:
+            throw AppError("Zur Modelldatei fehlt „\(PLESplitter.sideURL(for: url).lastPathComponent)“. Kopiere beide Dateien in den Real-AI-Ordner.")
+        case .needed:
+            throw AppError("Das Modell muss erst vorbereitet werden (Einstellungen › k-AI).")
+        case .notNeeded:
+            unsetenv("LLAMA_PLE_SIDECAR")
+        }
         let e = try LlamaEngine(path: url.path)
         let stamp = "\(LLMService.size(url) ?? 0)"
         if UserDefaults.standard.string(forKey: "k-AI-state-stamp") == stamp,
@@ -316,7 +424,11 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
     func deleteModel() {
         queue.async { [weak self] in
             self?.engine = nil
-            if let url = self?.modelURL { try? FileManager.default.removeItem(at: url) }
+            if let url = self?.modelURL {
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(at: PLESplitter.sideURL(for: url))
+            }
+            UserDefaults.standard.set(false, forKey: "k-AI-split-running")
             try? FileManager.default.removeItem(at: LLMService.stateURL)
             DispatchQueue.main.async {
                 self?.lastError = nil
@@ -348,6 +460,9 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.moveItem(at: location, to: dest)
             LLMService.excludeFromBackup(dest)
+            try? FileManager.default.removeItem(at: PLESplitter.sideURL(for: dest))
+            UserDefaults.standard.set(false, forKey: "k-AI-split-running")
+            cachedState = nil
             lastError = nil
         } catch {
             lastError = "Speichern fehlgeschlagen: \(error.localizedDescription)"
@@ -364,6 +479,7 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
         }
         task = nil
         notify()
+        if error == nil { DispatchQueue.main.async { self.prepareIfNeeded() } }
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

@@ -25,6 +25,23 @@ func llamaRecentErrors() -> String {
     return (interesting.isEmpty ? Array(llamaLogLines.suffix(3)) : Array(interesting.suffix(4))).joined(separator: "\n")
 }
 
+/// Largest block of address space the app can reserve right now (diagnostics).
+func largestMappableGB() -> Double {
+    var lo = 0, hi = 8 * 1024   // MB
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        let size = mid * 1024 * 1024
+        let p = mmap(nil, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0)
+        if p != MAP_FAILED {
+            munmap(p, size)
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    return Double(lo) / 1024
+}
+
 /// Checks whether iOS lets the app map the whole model file into its address space.
 func probeMapping(_ url: URL) -> String? {
     let fd = open(url.path, O_RDONLY)
@@ -36,8 +53,9 @@ func probeMapping(_ url: URL) -> String? {
     let p = mmap(nil, size, PROT_READ, MAP_PRIVATE, fd, 0)
     if p == MAP_FAILED {
         let gb = String(format: "%.1f", Double(size) / 1_073_741_824)
-        return "iOS erlaubt der App nicht, die \(gb)-GB-Datei einzublenden (mmap: \(String(cString: strerror(errno)))). " +
-               "Auf diesem iPhone ist der Adressraum für Apps zu klein für dieses Modell."
+        let reason = String(cString: strerror(errno))
+        return "iOS erlaubt der App nicht, die \(gb)-GB-Datei einzublenden (\(reason)). " +
+               "Größter freier Block gerade: \(String(format: "%.2f", largestMappableGB())) GB. Nimm eine kleinere Modelldatei."
     }
     munmap(p, size)
     return nil

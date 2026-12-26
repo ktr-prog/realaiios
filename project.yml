@@ -49,6 +49,7 @@ targets:
             LSHandlerRank: Owner
             LSItemContentTypes:
               - de.realai.gguf
+              - de.realai.ple
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: de.realai.gguf
             UTTypeDescription: GGUF-Sprachmodell
@@ -57,6 +58,13 @@ targets:
             UTTypeTagSpecification:
               public.filename-extension:
                 - gguf
+          - UTTypeIdentifier: de.realai.ple
+            UTTypeDescription: k-AI-Hilfsdatei
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - ple
         ITSAppUsesNonExemptEncryption: false
         UIRequiredDeviceCapabilities:
           - arm64
