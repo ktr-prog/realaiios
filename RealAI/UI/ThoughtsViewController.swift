@@ -26,6 +26,7 @@ final class ThoughtsViewController: UITableViewController {
         tableView.estimatedRowHeight = 64
         Theme.style(tableView)
         NotificationCenter.default.addObserver(self, selector: #selector(reload), name: MeaningService.didChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(reload), name: WriterService.didChange, object: nil)
     }
 
     deinit {
@@ -55,7 +56,16 @@ final class ThoughtsViewController: UITableViewController {
         case .ready: state = Settings.llmEnabled ? "aktiv" : "aus"
         case .failed(let e): state = "Fehler: \(e)"
         }
-        return "Bedeutungs-Modell: \(state)\n\(cov.have)/\(cov.total) Sätze verstanden · \(mem.experiences.count) Erfahrungen gesammelt\n" +
+        let writer: String
+        switch WriterService.shared.status {
+        case .notInBuild: writer = "nicht im Build"
+        case .notDownloaded: writer = "nicht geladen (Einstellungen)"
+        case .downloading(let p): writer = "lädt \(Int(p * 100)) %"
+        case .importing: writer = "wird importiert"
+        case .ready: writer = "aktiv"
+        case .failed(let e): writer = "Fehler: \(e)"
+        }
+        return "Bedeutungs-Modell: \(state)\nSchreib-Modell: \(writer)\n\(cov.have)/\(cov.total) Sätze verstanden · \(mem.experiences.count) Erfahrungen gesammelt\n" +
                "Tippe auf einen Gedanken, um zu sehen, was die KI verstanden und abgewogen hat."
     }
 
@@ -97,7 +107,9 @@ final class ThoughtsViewController: UITableViewController {
         let chosen = t.candidates.indices.contains(t.chosen) ? t.candidates[t.chosen] : nil
         cell.textLabel?.numberOfLines = 2
         cell.textLabel?.text = "Du: \(t.input)"
-        var detail = "→ „\(chosen?.text ?? "?")“ · \(dateFormat.string(from: t.date))"
+        var detail = ""
+        if let m = t.mood { detail += "wirkt \(m) · " }
+        detail += "→ „\(chosen?.text ?? "?")“ · \(dateFormat.string(from: t.date))"
         if let c = chosen { detail += c.evidence > 0 ? " · \(c.evidence) Erfahrungen" : " · neu ausprobiert" }
         if !t.feedback.isEmpty { detail += " · \(t.feedback.last!)" }
         cell.detailTextLabel?.numberOfLines = 3

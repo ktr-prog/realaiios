@@ -19,7 +19,6 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private var talkTimer: Timer?
     private var talkUntil = Date.distantPast
     private var talkFrame = 0
-    private var typingPreview: String?
     private let thinkingTexts = ["denkt nach …", "hmm …", "überlegt …", "sucht Worte …", "erinnert sich …"]
     private var inputBottom: NSLayoutConstraint!
 
@@ -316,7 +315,6 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         if indexPath.row >= log.messages.count {
             let cell = tableView.dequeueReusableCell(withIdentifier: TypingCell.reuseID, for: indexPath) as! TypingCell
             cell.setStatus(nil)
-            cell.setPreview(typingPreview)
             return cell
         }
         let m = log.messages[indexPath.row]
@@ -412,23 +410,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     private func setTyping(_ on: Bool) {
-        if !on { typingPreview = nil }
         setThinking(on)
         guard on != typingVisible else { return }
         let ip = IndexPath(row: log.messages.count, section: 0)
         typingVisible = on
         if on { tableView.insertRows(at: [ip], with: .fade) } else { tableView.deleteRows(at: [ip], with: .fade) }
         if on { scrollToBottom(animated: true) }
-    }
-
-    /// Shows the first word of the coming answer with "…" in the typing bubble.
-    private func showTypingPreview(_ text: String) {
-        guard typingVisible else { return }
-        let first = text.split(separator: " ").first.map(String.init) ?? ""
-        guard !first.isEmpty, text.count > first.count + 1 else { return }
-        typingPreview = first + " …"
-        let ip = IndexPath(row: log.messages.count, section: 0)
-        (tableView.cellForRow(at: ip) as? TypingCell)?.setPreview(typingPreview)
     }
 
     private func stems(of m: ChatMessage) -> Set<String> {
@@ -564,35 +551,74 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
-    /// Reply chosen by meaning and learned experience (the reasoning is saved as a thought).
+    /// What the writing model read in one message; it may arrive before or after the reply.
+    private final class Turn {
+        var analysis: MemoryWriter.Analysis?
+        var lines: [String] = []
+        var thoughtID: String?
+        var proceeded = false
+    }
+
+    private var writerHintShown = false
+
+    private func writerStatusText(_ a: MemoryWriter.Analysis) -> String {
+        if let e = a.error { return "Schreib-Modell: \(e)" }
+        return String(format: "gelesen vom Schreib-Modell in %.1f s", a.seconds)
+    }
+
+    private func annotate(_ turn: Turn) {
+        guard let tid = turn.thoughtID, let a = turn.analysis else { return }
+        SemanticMemory.shared.annotate(thoughtID: tid, mood: a.mood, intent: a.intent, remembered: turn.lines,
+                                       writer: writerStatusText(a))
+    }
+
+    /// Reply chosen by meaning and learned experience. First the writing model reads the message
+    /// (mood, meaning, memories); the reply waits for it at most 15 seconds.
     private func meaningReply(query: String, context: [String], token: Int, answered: String?, before: String?) {
         setTyping(true)
         let ids = context + [answered, before].compactMap { $0 }
-        MeaningService.shared.ensureVectors(ids) { [weak self] in
-            SemanticFacts.shared.prepare { [weak self] in
-                self?.meaningReplyStep(query: query, context: context, token: token, answered: answered, before: before)
+        let turn = Turn()
+        let proceed = { [weak self] in
+            guard let self = self, !turn.proceeded else { return }
+            turn.proceeded = true
+            self.meaningReplyStep(query: query, context: context, token: token, answered: answered, before: before, turn: turn)
+        }
+        guard WriterService.shared.isReady else {
+            if !writerHintShown {
+                writerHintShown = true
+                appendNote("Ohne Schreib-Modell merke ich mir nichts und lese keine Stimmung. Du kannst es in den Einstellungen laden.")
             }
+            MeaningService.shared.ensureVectors(ids, completion: proceed)
+            return
+        }
+        let text = context.compactMap { store.sentence($0)?.text }.joined(separator: "\n")
+        let aiBefore = answered.flatMap { store.sentence($0)?.text }
+        var vectorsReady = false
+        var writerDone = false
+        var timedOut = false
+        MemoryWriter.shared.analyze(message: text.isEmpty ? query : text, aiBefore: aiBefore, now: Date()) { [weak self] a in
+            turn.analysis = a
+            MemoryWriter.shared.store(a, source: text.isEmpty ? query : text) { lines, saved in
+                turn.lines = lines
+                if !saved.isEmpty { self?.appendNote("💾 Gemerkt: " + saved.joined(separator: " · ")) }
+                self?.annotate(turn)
+                writerDone = true
+                if vectorsReady { proceed() }
+            }
+        }
+        MeaningService.shared.ensureVectors(ids) {
+            vectorsReady = true
+            if writerDone || timedOut { proceed() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+            timedOut = true
+            if vectorsReady { proceed() }
         }
     }
 
-    private func meaningReplyStep(query: String, context: [String], token: Int, answered: String?, before: String?) {
+    private func meaningReplyStep(query: String, context: [String], token: Int, answered: String?, before: String?, turn: Turn) {
         do {
             let mem = SemanticMemory.shared
-            // memories: does a sentence sound like something worth remembering?
-            var remembered: [String] = []
-            var saved: [String] = []
-            for id in context {
-                guard let s = store.sentence(id), let v = mem.vector(id),
-                      let d = SemanticFacts.shared.detect(text: s.text, vector: v) else { continue }
-                let reason = "wie „\(d.example)“, \(d.percent) %"
-                if d.remember, UserFacts.shared.addSemantic(text: s.text, category: d.category, vector: v, reason: reason) != nil {
-                    remembered.append("✅ „\(s.text)“ → gemerkt als \(d.explanation)")
-                    saved.append("\(d.category): \(s.text)")
-                } else {
-                    remembered.append("▫️ „\(s.text)“ → nicht gemerkt: \(d.explanation)")
-                }
-            }
-            if !saved.isEmpty { appendNote("💾 Gemerkt: " + saved.joined(separator: " · ")) }
             guard token == self.replyToken else { return }
             // learn from your answer: "after something like A, I say B"
             if let a = answered, let va = mem.vector(a), let aText = self.store.sentence(a)?.text {
@@ -614,20 +640,28 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             let q = SemanticMemory.normalized(sum)
             let situation = mem.situation(latest: q, previous: answered.flatMap { mem.vector($0) })
             let isQuestion = query.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
-            let justSaved = Set(context.compactMap { self.store.sentence($0)?.text })
             let recalled = UserFacts.shared.recall(situation: q, now: Date())
-                .filter { !justSaved.contains($0.value) }
                 .map { f -> (String, [Float]) in
-                    var label = "\(f.category): \(f.value)"
+                    var label = "\(UserFacts.icons[f.category] ?? "•") \(f.value)"
                     if let d = f.eventDate { label += " (" + ChatDates.header(d) + ")" }
                     return (label, f.vector ?? q)
                 }
             guard let result = mem.choose(message: query, messageVector: q, situation: situation,
                                           exclude: Set(context), isQuestion: isQuestion, date: Date(),
-                                          remembered: remembered, recalled: recalled) else {
+                                          remembered: [], recalled: recalled) else {
                 self.setTyping(false)
                 self.appendNote("Ich kenne noch keine Sätze, die ich sagen könnte. Schreib mir mehr.")
                 return
+            }
+            turn.thoughtID = result.1.id
+            if turn.analysis != nil {
+                annotate(turn)
+            } else if WriterService.shared.isReady {
+                mem.annotate(thoughtID: result.1.id, mood: nil, intent: nil, remembered: [],
+                             writer: "Schreib-Modell liest noch … (kommt gleich nach)")
+            } else {
+                mem.annotate(thoughtID: result.1.id, mood: nil, intent: nil, remembered: [],
+                             writer: "Schreib-Modell nicht geladen – keine Stimmung, keine Erinnerungen.")
             }
             self.showReply(result.0, context: context, token: token, thoughtID: result.1.id) { [weak self] in
                 guard let self = self else { return }
@@ -638,36 +672,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
-    /// Reply from the sentence AI (your own remembered sentences and pictures).
-    private func sentenceReply(query: String, context: [String], token: Int) {
-        do {
-            guard self.engine.hasSentences else {
-                self.appendNote("Ich kenne noch nichts. Schreib mir etwas, dann lerne ich daraus.")
-                return
-            }
-            let now = Date()
-            guard let first = self.engine.pickReply(query: query, contextIDs: context, date: now) else { return }
-            self.showReply(first, context: context, token: token) { [weak self] in
-                guard let self = self else { return }
-                if Double.random(in: 0..<1) < 0.25, let second = self.engine.pickFollowUp(after: first, date: now) {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + self.readingDelay() * 0.6) { [weak self] in
-                        guard let self = self, token == self.replyToken else { return }
-                        self.showReply(second, context: [first.id], token: token, completion: nil)
-                    }
-                }
-            }
-        }
-    }
-
     private func showReply(_ s: Sentence, context: [String], token: Int, thoughtID: String? = nil, completion: (() -> Void)?) {
         let duration = typingDuration(for: s)
         if duration > 0 { setTyping(true) }
-        if duration > 1.2, !s.isImage {
-            DispatchQueue.main.asyncAfter(deadline: .now() + duration * 0.55) { [weak self] in
-                guard let self = self, token == self.replyToken else { return }
-                self.showTypingPreview(s.text)
-            }
-        }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             guard let self = self, token == self.replyToken else { return }
             self.setTyping(false)

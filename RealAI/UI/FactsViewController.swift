@@ -1,12 +1,15 @@
 import UIKit
 
-/// "Über dich": what the AI remembers about you. Swipe to delete, + to add.
+/// "Über dich": short notes the writing model wrote about you, grouped by category.
+/// Tap to edit, swipe to delete (the model is told not to write such notes again), + to add.
 final class FactsViewController: UITableViewController {
 
     private let store = UserFacts.shared
+    /// (category, indices into store.facts, newest first)
+    private var groups: [(String, [Int])] = []
 
     init() {
-        super.init(style: .plain)
+        super.init(style: .grouped)
     }
 
     required init?(coder aDecoder: NSCoder) {
@@ -28,10 +31,16 @@ final class FactsViewController: UITableViewController {
     }
 
     private func reload() {
+        var map: [String: [Int]] = [:]
+        for (i, f) in store.facts.enumerated() { map[f.category, default: []].append(i) }
+        groups = UserFacts.categories.compactMap { c in map[c].map { (c, Array($0.reversed())) } }
+        for (c, list) in map where !UserFacts.categories.contains(c) { groups.append((c, Array(list.reversed()))) }
         tableView.reloadData()
         if store.facts.isEmpty {
             let label = UILabel()
-            label.text = "Noch nichts gemerkt.\nErzähl einfach von dir – Name, Wohnort, was du magst, Pläne …\nLöschst du eine falsche Erinnerung, lernt die KI daraus."
+            label.text = WriterService.shared.isReady
+                ? "Noch nichts gemerkt.\nErzähl einfach von dir – wie es dir geht, was du erlebt hast, was ansteht.\nDas Schreib-Modell fasst es hier kurz zusammen."
+                : "Noch nichts gemerkt.\nErinnerungen schreibt das Schreib-Modell. Lade es in den Einstellungen."
             label.numberOfLines = 0
             label.textAlignment = .center
             label.textColor = Theme.secondary
@@ -41,68 +50,94 @@ final class FactsViewController: UITableViewController {
         }
     }
 
-    @objc private func addFact() {
-        let alert = UIAlertController(title: "Neue Erinnerung", message: nil, preferredStyle: .alert)
+    private func factIndex(_ ip: IndexPath) -> Int { return groups[ip.section].1[ip.row] }
+
+    private func editor(title: String, text: String, category: String, save: @escaping (String, String) -> Void) {
+        let alert = UIAlertController(title: title, message: "Kurz in der dritten Person, z. B. „User mag keine Pilze“.", preferredStyle: .alert)
         alert.addTextField { f in
-            f.placeholder = "Kategorie (z. B. Name, Mag, Notiz)"
+            f.text = text.isEmpty ? "User " : text
             f.keyboardAppearance = .dark
-        }
-        alert.addTextField { f in
-            f.placeholder = "Inhalt"
-            f.keyboardAppearance = .dark
+            f.autocapitalizationType = .sentences
         }
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
-        alert.addAction(UIAlertAction(title: "Sichern", style: .default) { [weak self, weak alert] _ in
-            let c = (alert?.textFields?[0].text ?? "").trimmingCharacters(in: .whitespaces)
-            let v = (alert?.textFields?[1].text ?? "").trimmingCharacters(in: .whitespaces)
-            guard !v.isEmpty else { return }
-            let category = c.isEmpty ? "Notiz" : c
-            guard MeaningService.shared.isReady else {
-                self?.store.add(category: category, value: v)
-                self?.reload()
-                return
+        alert.addAction(UIAlertAction(title: "Weiter", style: .default) { [weak self, weak alert] _ in
+            let v = (alert?.textFields?[0].text ?? "").trimmingCharacters(in: .whitespaces)
+            guard v.count > 5 else { return }
+            let pick = UIAlertController(title: "Kategorie", message: nil, preferredStyle: .alert)
+            for c in UserFacts.categories {
+                let mark = c == category ? "✓ " : ""
+                pick.addAction(UIAlertAction(title: mark + (UserFacts.icons[c] ?? "") + " " + c, style: .default) { _ in save(v, c) })
             }
-            // by meaning: also becomes a new example, so similar sentences are remembered in future
-            MeaningService.shared.embed([v]) { vectors in
-                if let vec = vectors.first ?? nil {
-                    self?.store.addSemantic(text: v, category: category, vector: vec, reason: "von dir hinzugefügt")
-                    SemanticFacts.shared.learnMemory(category: category, text: v, vector: vec)
-                } else {
-                    self?.store.add(category: category, value: v)
-                }
-                self?.reload()
-            }
+            pick.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+            self?.present(pick, animated: true, completion: nil)
         })
         present(alert, animated: true, completion: nil)
     }
 
+    private func embedFact(at index: Int) {
+        guard MeaningService.shared.isReady, store.facts.indices.contains(index) else { return }
+        let text = store.facts[index].value
+        MeaningService.shared.embed([text]) { [weak self] vectors in
+            guard let self = self, let v = vectors.first ?? nil, self.store.facts.indices.contains(index),
+                  self.store.facts[index].value == text else { return }
+            self.store.setVector(v, at: index)
+        }
+    }
+
+    @objc private func addFact() {
+        editor(title: "Neue Erinnerung", text: "", category: "Über mich") { [weak self] text, category in
+            guard let self = self else { return }
+            self.store.add(category: category, text: text, eventDate: nil, hasTime: false, vector: nil, reason: "von dir hinzugefügt")
+            self.store.learnTaught(category: category, text: text)
+            self.embedFact(at: self.store.facts.count - 1)
+            self.reload()
+        }
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        return groups.count
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        let c = groups[section].0
+        return (UserFacts.icons[c] ?? "•") + " " + c
+    }
+
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return store.facts.count
+        return groups[section].1.count
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         Theme.style(cell)
-        cell.selectionStyle = .none
-        let f = store.facts[indexPath.row]
+        let f = store.facts[factIndex(indexPath)]
         cell.textLabel?.numberOfLines = 0
         cell.textLabel?.text = f.value
-        var detail = f.category
-        if let d = f.eventDate { detail += " · " + ChatDates.header(d) }
-        if let r = f.reason { detail += " · " + r }
+        var parts: [String] = []
+        if let d = f.eventDate { parts.append("📅 " + ChatDates.header(d)) }
+        parts.append("notiert " + ChatDates.header(f.date))
+        if let m = f.merged, m > 0 { parts.append("\(m + 1)× erzählt") }
+        if let r = f.reason { parts.append(r) }
         cell.detailTextLabel?.numberOfLines = 0
-        cell.detailTextLabel?.text = detail
+        cell.detailTextLabel?.text = parts.joined(separator: " · ")
         return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let index = factIndex(indexPath)
+        let f = store.facts[index]
+        editor(title: "Erinnerung bearbeiten", text: f.value, category: f.category) { [weak self] text, category in
+            self?.store.edit(at: index, text: text, category: category)
+            self?.embedFact(at: index)
+            self?.reload()
+        }
     }
 
     override func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle,
                             forRowAt indexPath: IndexPath) {
         guard editingStyle == .delete else { return }
-        // deleting teaches the meaning model: sentences like this are not memories
-        let f = store.facts[indexPath.row]
-        if let v = f.vector, f.reason != "von dir hinzugefügt" { SemanticFacts.shared.learnNotAMemory(text: f.value, vector: v) }
-        store.remove(at: indexPath.row)
-        tableView.deleteRows(at: [indexPath], with: .automatic)
-        if store.facts.isEmpty { reload() }
+        store.remove(at: factIndex(indexPath))
+        reload()
     }
 }

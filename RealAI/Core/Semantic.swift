@@ -39,6 +39,9 @@ final class SemanticMemory {
         var sentenceID: String
         var remembered: [String]?      // memories saved from this message
         var recalled: [String]?        // memories that came to mind
+        var mood: String?              // read by the writing model (words and emojis)
+        var intent: String?            // what you meant, in the writing model's words
+        var writer: String?            // status of the writing model for this message
     }
 
     private(set) var vectors: [String: [Float]] = [:]
@@ -221,6 +224,16 @@ final class SemanticMemory {
         return (pick, thought)
     }
 
+    /// Adds what the writing model read (may arrive after the reply).
+    func annotate(thoughtID: String, mood: String?, intent: String?, remembered: [String], writer: String) {
+        guard let i = thoughts.lastIndex(where: { $0.id == thoughtID }) else { return }
+        thoughts[i].mood = mood
+        thoughts[i].intent = intent
+        thoughts[i].remembered = remembered
+        thoughts[i].writer = writer
+        scheduleSave()
+    }
+
     func thought(_ id: String) -> Thought? {
         return thoughts.last { $0.id == id }
     }
@@ -321,11 +334,22 @@ extension SemanticMemory.Thought {
     /// Human-readable reasoning for the "Gedanken" tab.
     var explanation: String {
         var s = "Du: \(input)\n\n🕐 Zeitpunkt: \(TimeContext.describe(date))\n\n"
-        s += "🔎 Verstanden als (ähnlichste bekannte Sätze):\n"
-        s += understood.isEmpty ? "– noch nichts Ähnliches bekannt\n" : understood.map { "• \($0)" }.joined(separator: "\n") + "\n"
-        if let r = remembered, !r.isEmpty {
-            s += "\n💾 Merk-Prüfung:\n" + r.joined(separator: "\n") + "\n"
+        s += "💭 Gedanke:\n"
+        if mood == nil && intent == nil {
+            s += "– " + (writer ?? "Schreib-Modell hat nichts geschrieben.") + "\n"
+        } else {
+            if let m = mood { s += "User wirkt \(m).\n" }
+            if let i = intent { s += i.hasSuffix(".") ? i + "\n" : i + ".\n" }
+            if let w = writer { s += "(\(w))\n" }
         }
+        s += "\n💾 Erinnerungen:\n"
+        if let r = remembered, !r.isEmpty {
+            s += r.joined(separator: "\n") + "\n"
+        } else {
+            s += mood == nil && intent == nil ? "– keine (ohne Schreib-Modell merke ich mir nichts)\n" : "– nichts, was ich mir merken müsste\n"
+        }
+        s += "\n🔎 Verstanden als (ähnlichste bekannte Sätze):\n"
+        s += understood.isEmpty ? "– noch nichts Ähnliches bekannt\n" : understood.map { "• \($0)" }.joined(separator: "\n") + "\n"
         if let r = recalled, !r.isEmpty {
             s += "\n🧠 Erinnert sich an:\n" + r.map { "• \($0)" }.joined(separator: "\n") + "\n"
         }

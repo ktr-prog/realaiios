@@ -24,20 +24,27 @@ final class MeaningModel {
     private var vocab: OpaquePointer?
     let dimension: Int
 
+    private static let backendLock = NSLock()
+
+    static func prepareBackend() {
+        backendLock.lock()
+        defer { backendLock.unlock() }
+        guard !backendReady else { return }
+        llama_log_set({ _, text, _ in
+            guard let text = text else { return }
+            let line = String(cString: text).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { return }
+            llamaLogLock.lock()
+            llamaLogLines.append(line)
+            if llamaLogLines.count > 60 { llamaLogLines.removeFirst(llamaLogLines.count - 60) }
+            llamaLogLock.unlock()
+        }, nil)
+        llama_backend_init()
+        backendReady = true
+    }
+
     init(path: String) throws {
-        if !MeaningModel.backendReady {
-            llama_log_set({ _, text, _ in
-                guard let text = text else { return }
-                let line = String(cString: text).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !line.isEmpty else { return }
-                llamaLogLock.lock()
-                llamaLogLines.append(line)
-                if llamaLogLines.count > 60 { llamaLogLines.removeFirst(llamaLogLines.count - 60) }
-                llamaLogLock.unlock()
-            }, nil)
-            llama_backend_init()
-            MeaningModel.backendReady = true
-        }
+        MeaningModel.prepareBackend()
         var mp = llama_model_default_params()
         mp.n_gpu_layers = 0
         mp.load_mode = LLAMA_LOAD_MODE_MMAP
@@ -110,6 +117,120 @@ final class MeaningModel {
     }
 }
 
+/// Writing model (LFM2-350M-Extract): reads your message and writes short notes as JSON
+/// (mood, what you mean, memories). Greedy decoding, CPU only. Use it from one queue.
+final class WriterModel {
+    static let isAvailable = true
+
+    private var model: OpaquePointer?
+    private var ctx: OpaquePointer?
+    private var vocab: OpaquePointer?
+    private var sampler: UnsafeMutablePointer<llama_sampler>?
+    private let contextSize: Int32 = 2048
+
+    init(path: String) throws {
+        MeaningModel.prepareBackend()
+        var mp = llama_model_default_params()
+        mp.n_gpu_layers = 0
+        mp.load_mode = LLAMA_LOAD_MODE_MMAP
+        mp.use_extra_bufts = false
+        guard let m = llama_model_load_from_file(path, mp) else {
+            throw AppError("Das Schreib-Modell konnte nicht geladen werden.\n" + llamaRecentErrors())
+        }
+        model = m
+        var cp = llama_context_default_params()
+        cp.n_ctx = UInt32(contextSize)
+        cp.n_batch = 256
+        cp.n_ubatch = 256
+        cp.n_seq_max = 1
+        cp.n_threads = 2
+        cp.n_threads_batch = 2
+        cp.no_perf = true
+        guard let c = llama_init_from_model(m, cp) else {
+            llama_model_free(m)
+            model = nil
+            throw AppError("Nicht genug Arbeitsspeicher für das Schreib-Modell.\n" + llamaRecentErrors())
+        }
+        ctx = c
+        vocab = llama_model_get_vocab(m)
+        let chain = llama_sampler_chain_init(llama_sampler_chain_default_params())
+        llama_sampler_chain_add(chain, llama_sampler_init_greedy())
+        sampler = chain
+    }
+
+    deinit {
+        if let s = sampler { llama_sampler_free(s) }
+        if let c = ctx { llama_free(c) }
+        if let m = model { llama_model_free(m) }
+    }
+
+    private func tokenize(_ text: String) -> [llama_token] {
+        let length = Int32(text.utf8.count)
+        var tokens = [llama_token](repeating: 0, count: Int(length) + 16)
+        var n = llama_tokenize(vocab, text, length, &tokens, Int32(tokens.count), false, true)
+        if n < 0 {
+            tokens = [llama_token](repeating: 0, count: Int(-n))
+            n = llama_tokenize(vocab, text, length, &tokens, Int32(tokens.count), false, true)
+        }
+        return Array(tokens.prefix(Int(max(0, n))))
+    }
+
+    private func piece(_ token: llama_token) -> [UInt8] {
+        var buf = [CChar](repeating: 0, count: 64)
+        var n = llama_token_to_piece(vocab, token, &buf, Int32(buf.count), 0, false)
+        if n < 0 {
+            buf = [CChar](repeating: 0, count: Int(-n))
+            n = llama_token_to_piece(vocab, token, &buf, Int32(buf.count), 0, false)
+        }
+        return buf.prefix(Int(max(0, n))).map { UInt8(bitPattern: $0) }
+    }
+
+    /// Feeds tokens at positions start…; logits only for the very last one.
+    private func feed(_ tokens: [llama_token], start: Int, wantLogits: Bool) throws {
+        guard let ctx = ctx else { throw AppError("Schreib-Modell nicht geladen.") }
+        var i = 0
+        while i < tokens.count {
+            let end = min(tokens.count, i + 256)
+            guard let batch = llama_batch_ext_init(ctx) else { throw AppError("Kein Speicher für den Stapel.") }
+            defer { llama_batch_ext_free(batch) }
+            for j in i..<end {
+                let idx = llama_batch_ext_add_token(batch, 0, tokens[j])
+                guard idx >= 0 else { throw AppError("Stapel voll (\(idx)).") }
+                var pos = llama_pos(start + j)
+                _ = llama_batch_ext_set_pos(batch, idx, &pos)
+                _ = llama_batch_ext_set_output_logits(batch, idx, wantLogits && j == tokens.count - 1)
+            }
+            let rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)
+            guard rc >= 0 else { throw AppError("Schreib-Modell: Rechenfehler \(rc).\n" + llamaRecentErrors()) }
+            i = end
+        }
+    }
+
+    /// One chat turn (system + user) → the model's answer (greedy).
+    func generate(system: String, user: String, maxTokens: Int) throws -> String {
+        guard let ctx = ctx, let sampler = sampler else { throw AppError("Schreib-Modell nicht geladen.") }
+        // LFM2 chat format (ChatML with <|startoftext|>)
+        let prompt = "<|startoftext|><|im_start|>system\n\(system)<|im_end|>\n<|im_start|>user\n\(user)<|im_end|>\n<|im_start|>assistant\n"
+        var tokens = tokenize(prompt)
+        if tokens.count > Int(contextSize) - maxTokens - 8 { tokens = Array(tokens.suffix(Int(contextSize) - maxTokens - 8)) }
+        if let mem = llama_get_memory(ctx) { llama_memory_clear(mem, true) }
+        llama_sampler_reset(sampler)
+        try feed(tokens, start: 0, wantLogits: true)
+        var pos = tokens.count
+        var bytes: [UInt8] = []
+        for _ in 0..<maxTokens {
+            let token = llama_sampler_sample(sampler, ctx, -1)
+            if llama_vocab_is_eog(vocab, token) { break }
+            let p = piece(token)
+            if String(decoding: p, as: UTF8.self) == "<|im_end|>" { break }
+            bytes.append(contentsOf: p)
+            try feed([token], start: pos, wantLogits: true)
+            pos += 1
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+}
+
 #else
 
 /// Stand-in when llama.cpp is not part of the build.
@@ -122,6 +243,13 @@ final class MeaningModel {
     }
 
     func embed(_ text: String) -> [Float]? { return nil }
+}
+
+/// Stand-in when llama.cpp is not part of the build.
+final class WriterModel {
+    static let isAvailable = false
+    init(path: String) throws { throw AppError("Dieser Build enthält kein Schreib-Modell.") }
+    func generate(system: String, user: String, maxTokens: Int) throws -> String { return "" }
 }
 
 #endif
