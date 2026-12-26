@@ -85,13 +85,19 @@ final class MeaningModel {
     /// Normalised meaning vector of a sentence (nil on error).
     func embed(_ text: String) -> [Float]? {
         guard let ctx = ctx else { return nil }
-        var tokens = tokenize("query: " + text)   // e5: same prefix on both sides for sentence-to-sentence matching
+        let tokens = tokenize("query: " + text)   // e5: same prefix on both sides for sentence-to-sentence matching
         guard !tokens.isEmpty else { return nil }
         if let mem = llama_get_memory(ctx) { llama_memory_clear(mem, true) }
-        let n = Int32(tokens.count)
-        let rc = tokens.withUnsafeMutableBufferPointer { buf in
-            llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, llama_batch_get_one(buf.baseAddress, n))
+        guard let batch = llama_batch_ext_init(ctx) else { return nil }
+        defer { llama_batch_ext_free(batch) }
+        for (i, t) in tokens.enumerated() {
+            let idx = llama_batch_ext_add_token(batch, 0, t)
+            guard idx >= 0 else { return nil }
+            var pos = llama_pos(i)
+            _ = llama_batch_ext_set_pos(batch, idx, &pos)
+            _ = llama_batch_ext_set_output_embd(batch, idx, true)
         }
+        let rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch)
         guard rc >= 0 else { return nil }
         guard let p = llama_get_embeddings_seq(ctx, 0) ?? llama_get_embeddings_ith(ctx, -1) else { return nil }
         var v = Array(UnsafeBufferPointer(start: p, count: dimension))
