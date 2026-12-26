@@ -1,6 +1,6 @@
 import UIKit
 
-final class SettingsViewController: UITableViewController {
+final class SettingsViewController: UITableViewController, UIDocumentPickerDelegate {
 
     private let speech = SpeechManager.shared
     private let llm = LLMService.shared
@@ -47,6 +47,7 @@ final class SettingsViewController: UITableViewController {
         switch llm.status {
         case .notInBuild: return "Nicht im Build"
         case .notDownloaded: return "Laden (\(LLMService.approxSize))"
+        case .importing: return "Wird importiert …"
         case .downloading(let p): return "Lädt … \(Int(p * 100)) %"
         case .ready: return "Bereit"
         case .failed: return "Fehler – tippen"
@@ -61,7 +62,7 @@ final class SettingsViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
-        case .model: return 2
+        case .model: return 4
         case .voice: return 2
         case .chat: return 1
         case .data: return 3
@@ -71,7 +72,7 @@ final class SettingsViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch Section(rawValue: section)! {
-        case .model: return "Sprachmodell (Gemma 4 E2B)"
+        case .model: return "Sprachmodell \(LLMService.displayName) (Gemma 4 E2B)"
         case .voice: return "Vorlesen"
         case .chat: return "Chat"
         case .data: return "Daten"
@@ -88,8 +89,10 @@ final class SettingsViewController: UITableViewController {
             case .failed(let e):
                 return e
             default:
-                return "Mit Modell schreibt \(Persona.name) eigene Antworten, komplett auf dem Gerät. Ohne Modell antwortet die Satz-KI mit deinen Sätzen. " +
-                       "Download einmalig, am besten im WLAN, App geöffnet lassen. Auf älteren iPhones kann eine Antwort länger dauern."
+                return "Mit Modell schreibt \(Persona.name) eigene Antworten, komplett auf dem Gerät. Ohne Modell antwortet die Satz-KI mit deinen Sätzen.\n\n" +
+                       "Die Datei „\(LLMService.fileName)“ liegt in der Dateien-App unter „Auf meinem iPhone › Real AI“. Du kannst sie kopieren, " +
+                       "per AirDrop an ein anderes Gerät schicken („Modell teilen“) und dort über „Modell importieren“ oder „Öffnen in Real AI“ einspielen – ganz ohne Internet. " +
+                       "Der Download läuft auch weiter, wenn die App geschlossen ist."
             }
         case .voice:
             return "Benutzt die deutsche iOS-Systemstimme."
@@ -119,10 +122,16 @@ final class SettingsViewController: UITableViewController {
                 sw.addTarget(self, action: #selector(llmSwitchChanged(_:)), for: .valueChanged)
                 cell.accessoryView = sw
                 cell.selectionStyle = .none
-            } else {
-                cell.textLabel?.text = "Modell"
+            } else if indexPath.row == 1 {
+                cell.textLabel?.text = LLMService.displayName
                 cell.detailTextLabel?.text = modelStatusText
                 cell.accessoryType = .disclosureIndicator
+            } else if indexPath.row == 2 {
+                cell.textLabel?.text = "Modell importieren (Dateien)"
+                cell.textLabel?.textColor = Theme.accent
+            } else {
+                cell.textLabel?.text = "Modell teilen (AirDrop, Dateien)"
+                cell.textLabel?.textColor = llm.isDownloaded ? Theme.accent : Theme.secondary
             }
         case .voice:
             if indexPath.row == 0 {
@@ -170,7 +179,12 @@ final class SettingsViewController: UITableViewController {
         tableView.deselectRow(at: indexPath, animated: true)
         switch Section(rawValue: indexPath.section)! {
         case .model:
-            if indexPath.row == 1 { modelTapped() }
+            switch indexPath.row {
+            case 1: modelTapped()
+            case 2: importModel()
+            case 3: shareModel(from: tableView.cellForRow(at: indexPath))
+            default: break
+            }
         case .voice:
             if indexPath.row == 1 { speech.speak("Hallo, ich bin \(Persona.name). So klinge ich.") }
         case .chat:
@@ -194,8 +208,10 @@ final class SettingsViewController: UITableViewController {
         switch llm.status {
         case .notInBuild:
             simpleAlert("Nicht verfügbar", "Dieser Build enthält kein Sprachmodell.")
+        case .importing:
+            simpleAlert("Import läuft", "Bitte warten, die Datei wird kopiert.")
         case .notDownloaded, .failed:
-            let a = UIAlertController(title: "Gemma 4 E2B laden?",
+            let a = UIAlertController(title: "\(LLMService.displayName) laden?",
                                       message: "Etwa \(LLMService.approxSize) von Hugging Face. Am besten im WLAN, mit genug freiem Speicher. App bitte geöffnet lassen.",
                                       preferredStyle: .alert)
             a.addAction(UIAlertAction(title: "Laden", style: .default) { [weak self] _ in self?.llm.startDownload() })
@@ -207,11 +223,36 @@ final class SettingsViewController: UITableViewController {
             a.addAction(UIAlertAction(title: "Weiter laden", style: .cancel, handler: nil))
             present(a, animated: true, completion: nil)
         case .ready:
-            let a = UIAlertController(title: "Gemma 4 E2B", message: "Das Modell ist installiert.", preferredStyle: .alert)
+            let a = UIAlertController(title: LLMService.displayName, message: "Das Modell ist installiert.", preferredStyle: .alert)
             a.addAction(UIAlertAction(title: "Modell löschen", style: .destructive) { [weak self] _ in self?.llm.deleteModel() })
             a.addAction(UIAlertAction(title: "OK", style: .cancel, handler: nil))
             present(a, animated: true, completion: nil)
         }
+    }
+
+    private func importModel() {
+        guard LlamaEngine.isAvailable else {
+            simpleAlert("Nicht verfügbar", "Dieser Build enthält kein Sprachmodell.")
+            return
+        }
+        let picker = UIDocumentPickerViewController(documentTypes: ["de.realai.gguf", "public.data"], in: .import)
+        picker.delegate = self
+        present(picker, animated: true, completion: nil)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if let url = urls.first { llm.importModel(from: url) }
+    }
+
+    private func shareModel(from cell: UIView?) {
+        guard let url = llm.modelURL else {
+            simpleAlert("Kein Modell", "Lade oder importiere zuerst das Modell.")
+            return
+        }
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        sheet.popoverPresentationController?.sourceView = cell ?? view
+        sheet.popoverPresentationController?.sourceRect = (cell ?? view).bounds
+        present(sheet, animated: true, completion: nil)
     }
 
     private func pickTypingSpeed() {

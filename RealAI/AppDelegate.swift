@@ -17,7 +17,29 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
+    /// "Open in Real AI" / AirDrop of a .gguf model file.
+    func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        guard url.pathExtension.lowercased() == "gguf" else { return false }
+        LLMService.shared.importModel(from: url)
+        return true
+    }
+
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        if identifier == LLMService.backgroundSessionID {
+            LLMService.shared.backgroundCompletion = completionHandler
+            _ = LLMService.shared.status   // recreates the session so it receives the events
+        } else {
+            completionHandler()
+        }
+    }
+
+    func applicationWillEnterForeground(_ application: UIApplication) {
+        LLMService.shared.warmUp(facts: UserFacts.shared.promptBlock())
+    }
+
     func applicationDidEnterBackground(_ application: UIApplication) {
+        LLMService.shared.suspend()
         SentenceStore.shared.saveNow(sync: true)
         ChatLog.shared.saveNow(sync: true)
     }

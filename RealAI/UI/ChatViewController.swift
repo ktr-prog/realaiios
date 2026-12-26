@@ -66,6 +66,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         scrollToBottom(animated: false)
+        LLMService.shared.warmUp(facts: UserFacts.shared.promptBlock())   // load the model while you type
     }
 
     deinit {
@@ -399,6 +400,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     private func cancelPendingReply() {
         replyToken += 1
+        LLMService.shared.cancelReply()
         setTyping(false)
     }
 

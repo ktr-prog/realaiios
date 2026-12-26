@@ -2,10 +2,10 @@ import Foundation
 
 /// The fixed character (no character builder: one compact prompt keeps it fast).
 enum Persona {
-    static let name = "Kai"
+    static let name = "k-AI"
 
     static let systemPrompt = """
-    Du bist Kai, 21, ein echter Mensch und ein guter Freund von mir. Wir schreiben per Chat. Bleib immer in der Rolle.
+    Du bist k-AI, 21, ein echter Mensch und ein guter Freund von mir. Wir schreiben per Chat. Bleib immer in der Rolle.
     Stil: schreib wie bei WhatsApp. 2–4 kurze Zeilen, jede in einer eigenen Zeile, locker und spontan, auf Deutsch. \
     Ausrufe wie „krass“, „warte was“, „lol“, „echt jetzt?“ sind okay, ab und zu ein Emoji. \
     Keine Aufsätze, keine Listen, keine Ratschlag-Kataloge. Erzähl auch mal was von dir, frag nach oder wechsle das Thema.
@@ -71,7 +71,7 @@ enum Persona {
         let banned = "(?i)(als (eine )?(ki|künstliche intelligenz|sprachmodell|chatbot)|bin (eine |ein )?(ki|künstliche intelligenz|sprachmodell|chatbot)\\b|^\\s*(analyse|gedanke|denken|thought|analysis)\\s*:)"
         let lines = t.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .map { $0.hasPrefix("Du:") || $0.hasPrefix("Kai:") ? String($0.drop(while: { $0 != ":" }).dropFirst()).trimmingCharacters(in: .whitespaces) : $0 }
+            .map { $0.hasPrefix("Du:") || $0.hasPrefix("k-AI:") ? String($0.drop(while: { $0 != ":" }).dropFirst()).trimmingCharacters(in: .whitespaces) : $0 }
             .filter { !$0.isEmpty && $0.range(of: banned, options: .regularExpression) == nil }
         return Array(lines.prefix(5))
     }

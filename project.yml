@@ -44,6 +44,19 @@ targets:
         NSPhotoLibraryUsageDescription: Damit du Real AI Bilder schicken kannst.
         LSSupportsOpeningDocumentsInPlace: true
         UIRequiresFullScreen: false
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: GGUF-Sprachmodell
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - de.realai.gguf
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: de.realai.gguf
+            UTTypeDescription: GGUF-Sprachmodell
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - gguf
         ITSAppUsesNonExemptEncryption: false
         UIRequiredDeviceCapabilities:
           - arm64
