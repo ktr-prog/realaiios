@@ -324,7 +324,7 @@ extension SemanticMemory.Thought {
         s += "🔎 Verstanden als (ähnlichste bekannte Sätze):\n"
         s += understood.isEmpty ? "– noch nichts Ähnliches bekannt\n" : understood.map { "• \($0)" }.joined(separator: "\n") + "\n"
         if let r = remembered, !r.isEmpty {
-            s += "\n💾 Gemerkt:\n" + r.map { "• \($0)" }.joined(separator: "\n") + "\n"
+            s += "\n💾 Merk-Prüfung:\n" + r.joined(separator: "\n") + "\n"
         }
         if let r = recalled, !r.isEmpty {
             s += "\n🧠 Erinnert sich an:\n" + r.map { "• \($0)" }.joined(separator: "\n") + "\n"

@@ -50,6 +50,18 @@ enum Settings {
         set { defaults.set(newValue, forKey: "customPrompt") }
     }
 
+    /// "system" (iOS voice) or "supertonic"
+    static var voiceEngine: String {
+        get { return defaults.string(forKey: "voiceEngine") ?? "system" }
+        set { defaults.set(newValue, forKey: "voiceEngine") }
+    }
+
+    /// Supertonic voice style (F1…F5, M1…M5).
+    static var voiceID: String {
+        get { return defaults.string(forKey: "voiceID") ?? "F1" }
+        set { defaults.set(newValue, forKey: "voiceID") }
+    }
+
     /// 0 = off, 1 = fast, 2 = normal, 3 = slow
     static var typingSpeed: Int {
         get { return defaults.object(forKey: "typingSpeed") as? Int ?? 2 }

@@ -28,10 +28,10 @@ targets:
         PRODUCT_NAME: RealAI
         INFOPLIST_FILE: RealAI/Info.plist
         SWIFT_OBJC_BRIDGING_HEADER: RealAI/LLM/RealAI-Bridging-Header.h  # LLAMA
-        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/vendor/llama/include  # LLAMA
-        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/vendor/llama/lib  # LLAMA
-        OTHER_LDFLAGS: "-lllama_all -lc++ -framework Accelerate"  # LLAMA
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: HAVE_LLAMA  # LLAMA
+        HEADER_SEARCH_PATHS: "$(inherited) $(PROJECT_DIR)/vendor/llama/include"  # LLAMA
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(PROJECT_DIR)/vendor/llama/lib"  # LLAMA
+        OTHER_LDFLAGS: "$(inherited) -lllama_all -lc++ -framework Accelerate"  # LLAMA
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) HAVE_LLAMA"  # LLAMA
     info:
       path: RealAI/Info.plist
       properties:

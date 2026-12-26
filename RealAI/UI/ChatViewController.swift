@@ -65,6 +65,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         navigationItem.titleView = titleBox
         NotificationCenter.default.addObserver(self, selector: #selector(speechStarted), name: SpeechManager.started, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(speechFinished), name: SpeechManager.finished, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(speechFailed(_:)), name: SpeechManager.failed, object: nil)
 
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "⚙️", style: .plain, target: self, action: #selector(openSettings))
         navigationItem.rightBarButtonItems = [
@@ -143,6 +144,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     @objc private func speechFinished() {
         talkUntil = Date()
+    }
+
+    @objc private func speechFailed(_ note: Notification) {
+        if let text = note.object as? String { appendNote("🔇 " + text) }
     }
 
     private func setThinking(_ on: Bool) {
@@ -470,13 +475,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             lastID = m.id
             if let id = seg.sentence?.id { context.append(id) }
         }
-        // memories: by meaning when the meaning model is ready (in meaningReply), otherwise by text rules
-        if !MeaningService.shared.isReady {
-            let newFacts = UserFacts.shared.learn(from: text)
-            if !newFacts.isEmpty {
-                appendNote("💾 Gemerkt: " + newFacts.map { "\($0.category): \($0.value)" }.joined(separator: " · "))
-            }
-        }
+        // memories come only from the meaning model (in meaningReply) – no text-rule fallback
         scheduleReply(query: text, context: context, reactTo: lastID, answered: answered, before: before)
     }
 
@@ -549,11 +548,19 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 }
             }
 
-            if MeaningService.shared.isReady, !query.isEmpty {
-                self.meaningReply(query: query, context: context, token: token, answered: answered, before: before)
+            // everything goes through the meaning model – without it there is no answer
+            guard MeaningService.shared.isReady else {
+                self.appendNote("Ohne Bedeutungs-Modell kann ich nicht antworten. Lade oder aktiviere es in den Einstellungen.")
                 return
             }
-            self.sentenceReply(query: query, context: context, token: token)
+            if query.isEmpty {
+                // a photo: pictures stay on the picture system (learned pairs and votes)
+                if let img = self.engine.pickImage(query: query, contextIDs: context, date: Date()) {
+                    self.showReply(img, context: context, token: token, completion: nil)
+                }
+                return
+            }
+            self.meaningReply(query: query, context: context, token: token, answered: answered, before: before)
         }
     }
 
@@ -573,17 +580,19 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             let mem = SemanticMemory.shared
             // memories: does a sentence sound like something worth remembering?
             var remembered: [String] = []
+            var saved: [String] = []
             for id in context {
                 guard let s = store.sentence(id), let v = mem.vector(id),
                       let d = SemanticFacts.shared.detect(text: s.text, vector: v) else { continue }
                 let reason = "wie „\(d.example)“, \(d.percent) %"
-                if UserFacts.shared.addSemantic(text: s.text, category: d.category, vector: v, reason: reason) != nil {
-                    remembered.append("\(d.category): \(s.text) (\(reason))")
+                if d.remember, UserFacts.shared.addSemantic(text: s.text, category: d.category, vector: v, reason: reason) != nil {
+                    remembered.append("✅ „\(s.text)“ → gemerkt als \(d.explanation)")
+                    saved.append("\(d.category): \(s.text)")
+                } else {
+                    remembered.append("▫️ „\(s.text)“ → nicht gemerkt: \(d.explanation)")
                 }
             }
-            if !remembered.isEmpty {
-                appendNote("💾 Gemerkt: " + remembered.map { $0.components(separatedBy: " (").first ?? $0 }.joined(separator: " · "))
-            }
+            if !saved.isEmpty { appendNote("💾 Gemerkt: " + saved.joined(separator: " · ")) }
             guard token == self.replyToken else { return }
             // learn from your answer: "after something like A, I say B"
             if let a = answered, let va = mem.vector(a), let aText = self.store.sentence(a)?.text {
@@ -596,7 +605,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             let vectors = context.compactMap { mem.vector($0) }
             guard let first = vectors.first else {
                 self.setTyping(false)
-                self.sentenceReply(query: query, context: context, token: token)
+                self.appendNote("Das Bedeutungs-Modell konnte deine Nachricht nicht verarbeiten" +
+                                (MeaningService.shared.lastError.map { ": \($0)" } ?? "."))
                 return
             }
             var sum = [Float](repeating: 0, count: first.count)
@@ -616,7 +626,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                                           exclude: Set(context), isQuestion: isQuestion, date: Date(),
                                           remembered: remembered, recalled: recalled) else {
                 self.setTyping(false)
-                self.sentenceReply(query: query, context: context, token: token)
+                self.appendNote("Ich kenne noch keine Sätze, die ich sagen könnte. Schreib mir mehr.")
                 return
             }
             self.showReply(result.0, context: context, token: token, thoughtID: result.1.id) { [weak self] in

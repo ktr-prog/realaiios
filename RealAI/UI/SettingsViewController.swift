@@ -22,6 +22,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         title = "Einstellungen"
         Theme.style(tableView)
         NotificationCenter.default.addObserver(self, selector: #selector(modelChanged), name: MeaningService.didChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(voiceChanged), name: SpeechManager.didChange, object: nil)
     }
 
     deinit {
@@ -31,6 +32,22 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     @objc private func modelChanged() {
         UIView.performWithoutAnimation {
             tableView.reloadSections(IndexSet(integer: Section.model.rawValue), with: .none)
+        }
+    }
+
+    @objc private func voiceChanged() {
+        UIView.performWithoutAnimation {
+            tableView.reloadSections(IndexSet(integer: Section.voice.rawValue), with: .none)
+        }
+    }
+
+    private var supertonicStatusText: String {
+        switch speech.status {
+        case .notInBuild: return "Nicht im Build"
+        case .notInstalled: return "Laden (ca. 100–400 MB)"
+        case .downloading(let p): return "Lädt … \(Int(p * 100)) %"
+        case .ready: return "Bereit"
+        case .failed: return "Fehler – tippen"
         }
     }
 
@@ -64,7 +81,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
         case .model: return 4
-        case .voice: return 2
+        case .voice: return speech.useSupertonic ? 5 : 3
         case .chat: return 1
         case .data: return 4
         case .info: return 1
@@ -96,7 +113,12 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                        "Die Datei „\(MeaningService.fileName)“ liegt in der Dateien-App unter „Real AI“ und lässt sich per AirDrop teilen und hier importieren."
             }
         case .voice:
-            return "Benutzt die deutsche iOS-Systemstimme."
+            if speech.useSupertonic {
+                if case .failed(let e) = speech.status { return e }
+                return "Supertonic 3 läuft komplett auf dem Gerät (Open-RAIL-M-Lizenz). Die Sprache ist maschinell erzeugt. " +
+                       "Klappt Supertonic nicht, wird nicht heimlich auf die iOS-Stimme gewechselt – du bekommst eine Meldung."
+            }
+            return "Deutsche iOS-Systemstimme. Weitere Stimmen: iOS-Einstellungen › Bedienungshilfen › Gesprochene Inhalte."
         default:
             return nil
         }
@@ -136,14 +158,28 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 cell.textLabel?.textColor = meaning.modelURL != nil ? Theme.accent : Theme.secondary
             }
         case .voice:
-            if indexPath.row == 0 {
+            let rows = speech.useSupertonic ? ["switch", "engine", "speaker", "model", "test"] : ["switch", "engine", "test"]
+            switch rows[indexPath.row] {
+            case "switch":
                 cell.textLabel?.text = "Antworten vorlesen"
                 let sw = UISwitch()
                 sw.isOn = Settings.speechEnabled
                 sw.addTarget(self, action: #selector(speechSwitchChanged(_:)), for: .valueChanged)
                 cell.accessoryView = sw
                 cell.selectionStyle = .none
-            } else {
+            case "engine":
+                cell.textLabel?.text = "Stimme"
+                cell.detailTextLabel?.text = speech.useSupertonic ? "Supertonic 3" : "iOS-Stimme"
+                cell.accessoryType = .disclosureIndicator
+            case "speaker":
+                cell.textLabel?.text = "Sprecher"
+                cell.detailTextLabel?.text = SupertonicFiles.voiceName(Settings.voiceID)
+                cell.accessoryType = .disclosureIndicator
+            case "model":
+                cell.textLabel?.text = "Supertonic-Modell"
+                cell.detailTextLabel?.text = supertonicStatusText
+                cell.accessoryType = .disclosureIndicator
+            default:
                 cell.textLabel?.text = "Stimme testen"
                 cell.textLabel?.textColor = Theme.accent
             }
@@ -161,7 +197,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             cell.textLabel?.text =
                 "Real AI antwortet nur mit Sätzen und Bildern, die du ihr gegeben hast, und lernt aus deinem Feedback. " +
                 "Alles bleibt auf diesem Gerät (Ordner „Real AI“ in der Dateien-App).\n\n" +
-                "Bedeutungs-Modell: multilingual-e5-small (MIT-Lizenz), läuft über llama.cpp. " +
+                "Bedeutungs-Modell: multilingual-e5-small (MIT-Lizenz), läuft über llama.cpp. Stimme optional: Supertonic 3 von Supertone (Open-RAIL-M). " +
                 "Idee und ursprüngliche Logik: „Real AI (text)“ von Oblivionburn."
             cell.selectionStyle = .none
         }
@@ -189,7 +225,14 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             default: break
             }
         case .voice:
-            if indexPath.row == 1 { speech.speak("Hallo, ich bin Real AI. So klinge ich.") }
+            let rows = speech.useSupertonic ? ["switch", "engine", "speaker", "model", "test"] : ["switch", "engine", "test"]
+            switch rows[indexPath.row] {
+            case "engine": pickEngine()
+            case "speaker": pickSpeaker()
+            case "model": supertonicTapped()
+            case "test": speech.speak("Hallo, ich bin Real AI. So klinge ich.")
+            default: break
+            }
         case .chat:
             pickTypingSpeed()
         case .data:
@@ -269,6 +312,64 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         sheet.popoverPresentationController?.sourceView = cell ?? view
         sheet.popoverPresentationController?.sourceRect = (cell ?? view).bounds
         present(sheet, animated: true, completion: nil)
+    }
+
+    private func pickEngine() {
+        let a = UIAlertController(title: "Stimme", message: nil, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: (speech.useSupertonic ? "" : "✓ ") + "iOS-Stimme", style: .default) { [weak self] _ in
+            Settings.voiceEngine = "system"
+            self?.tableView.reloadData()
+        })
+        a.addAction(UIAlertAction(title: (speech.useSupertonic ? "✓ " : "") + "Supertonic 3 (auf dem Gerät)", style: .default) { [weak self] _ in
+            Settings.voiceEngine = "supertonic"
+            self?.speech.clearError()
+            self?.tableView.reloadData()
+            if case .notInstalled = self?.speech.status { self?.supertonicTapped() }
+        })
+        a.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+        present(a, animated: true, completion: nil)
+    }
+
+    private func pickSpeaker() {
+        let a = UIAlertController(title: "Sprecher", message: "Ein neuer Sprecher lädt nur eine kleine Datei nach.", preferredStyle: .alert)
+        for v in SupertonicFiles.voices {
+            let mark = v.id == Settings.voiceID ? "✓ " : ""
+            a.addAction(UIAlertAction(title: mark + v.name, style: .default) { [weak self] _ in
+                self?.speech.selectVoice(v.id)
+                self?.tableView.reloadData()
+            })
+        }
+        a.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+        present(a, animated: true, completion: nil)
+    }
+
+    private func supertonicTapped() {
+        switch speech.status {
+        case .notInBuild:
+            simpleAlert("Nicht verfügbar", "Dieser Build enthält ONNX Runtime nicht, Supertonic kann nicht laufen.")
+        case .notInstalled:
+            let a = UIAlertController(title: "Supertonic laden?", message: "Etwa 100–400 MB von Hugging Face. App bitte geöffnet lassen.", preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Laden", style: .default) { [weak self] _ in self?.speech.startDownload() })
+            a.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+            present(a, animated: true, completion: nil)
+        case .downloading:
+            let a = UIAlertController(title: "Download abbrechen?", message: nil, preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Abbrechen", style: .destructive) { [weak self] _ in self?.speech.cancelDownload() })
+            a.addAction(UIAlertAction(title: "Weiter laden", style: .cancel, handler: nil))
+            present(a, animated: true, completion: nil)
+        case .ready, .failed:
+            var message = "Installiert."
+            if case .failed(let e) = speech.status { message = e }
+            let a = UIAlertController(title: "Supertonic 3", message: message, preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Fehler zurücksetzen", style: .default) { [weak self] _ in self?.speech.clearError() })
+            a.addAction(UIAlertAction(title: "Neu laden", style: .default) { [weak self] _ in
+                self?.speech.deleteModel()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self?.speech.startDownload() }
+            })
+            a.addAction(UIAlertAction(title: "Löschen", style: .destructive) { [weak self] _ in self?.speech.deleteModel() })
+            a.addAction(UIAlertAction(title: "Schließen", style: .cancel, handler: nil))
+            present(a, animated: true, completion: nil)
+        }
     }
 
     private func pickTypingSpeed() {

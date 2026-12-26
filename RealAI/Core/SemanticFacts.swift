@@ -10,6 +10,9 @@ final class SemanticFacts {
         let category: String
         let percent: Int
         let example: String
+        /// shown in the thought: why it was or was not remembered
+        let explanation: String
+        let remember: Bool
     }
 
     /// Example sentences per kind of memory.
@@ -45,7 +48,7 @@ final class SemanticFacts {
 
     private var patterns: [Pattern] = []        // built-in examples (vectors computed once)
     private var learned: [Pattern] = []         // from your deletions and additions
-    private var preparing = false
+    private var waiting: [() -> Void] = []
     private let builtinURL = Paths.support.appendingPathComponent("merkmuster.plist")
     private let learnedURL = Paths.documents.appendingPathComponent("k-AI-merkmuster.plist")
     private static let version = 1
@@ -65,47 +68,51 @@ final class SemanticFacts {
     /// Computes the vectors of the built-in examples (once). `completion` on the main thread.
     func prepare(completion: @escaping () -> Void) {
         guard patterns.isEmpty else { completion(); return }
-        guard !preparing else { return }
-        preparing = true
+        waiting.append(completion)
+        guard waiting.count == 1 else { return }   // already preparing: called when done
         var items: [(String, String)] = []
         for (c, list) in SemanticFacts.examples { for t in list { items.append((c, t)) } }
         for t in SemanticFacts.neutral { items.append(("", t)) }
         MeaningService.shared.embed(items.map { $0.1 }) { [weak self] vectors in
             guard let self = self else { return }
-            self.preparing = false
+            let done = self.waiting
+            self.waiting = []
             var out: [Pattern] = []
             for (item, v) in zip(items, vectors) {
                 if let v = v { out.append(Pattern(category: item.0, text: item.1, vector: v)) }
             }
-            guard out.count == items.count else { completion(); return }
+            guard out.count == items.count else { done.forEach { $0() }; return }
             self.patterns = out
             let enc = PropertyListEncoder()
             enc.outputFormat = .binary
             if let d = try? enc.encode(out) { try? d.write(to: self.builtinURL, options: .atomic) }
             UserDefaults.standard.set(SemanticFacts.version, forKey: "merkmuster-version")
-            completion()
+            done.forEach { $0() }
         }
     }
 
-    /// Is this sentence worth remembering, and as what?
+    /// Is this sentence worth remembering, and as what? Always returns the reasoning (nil only if not prepared).
+    /// Decision by the nearest examples (k-nearest neighbours): the closest examples vote, closer ones count more.
     func detect(text: String, vector v: [Float]) -> Detection? {
         guard isPrepared else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasSuffix("?") || TextTools.wordCount(trimmed) < 2 { return nil }
-        var best: [String: (Double, String)] = [:]
-        var neutralScore = 0.0
-        for p in patterns + learned {
-            let s = SemanticMemory.dot(v, p.vector)
-            if p.category.isEmpty {
-                neutralScore = max(neutralScore, s)
-            } else if s > (best[p.category]?.0 ?? 0) {
-                best[p.category] = (s, p.text)
-            }
-        }
-        guard let top = best.max(by: { $0.value.0 < $1.value.0 }) else { return nil }
-        let score = top.value.0
-        guard score >= 0.87, score - neutralScore >= 0.015 else { return nil }
-        return Detection(category: top.key, percent: SemanticMemory.percent(score), example: top.value.1)
+        var scored: [(Double, Pattern)] = (patterns + learned).map { (SemanticMemory.dot(v, $0.vector), $0) }
+        scored.sort { $0.0 > $1.0 }
+        guard let best = scored.first else { return nil }
+        var votes: [String: Double] = [:]
+        for (s, p) in scored.prefix(7) { votes[p.category, default: 0] += exp(40 * (s - best.0)) }
+        let total = votes.values.reduce(0, +)
+        let bestCategory = scored.first(where: { !$0.1.category.isEmpty })
+        let neutralBest = scored.first(where: { $0.1.category.isEmpty })?.0 ?? 0
+        guard let cat = bestCategory else { return nil }
+        let share = (votes[cat.1.category] ?? 0) / max(total, 0.0001)
+        let pct = SemanticMemory.percent(cat.0)
+        let nPct = SemanticMemory.percent(neutralBest)
+        var why = "\(cat.1.category) \(pct) % (wie „\(cat.1.text)“) gegen Smalltalk \(nPct) %"
+        var remember = cat.0 >= 0.84 && share >= 0.5
+        if trimmed.hasSuffix("?") { remember = false; why += " · Frage" }
+        if TextTools.wordCount(trimmed) < 2 { remember = false; why += " · zu kurz" }
+        return Detection(category: cat.1.category, percent: pct, example: cat.1.text, explanation: why, remember: remember)
     }
 
     /// A memory you deleted: sentences like it are not memories.
