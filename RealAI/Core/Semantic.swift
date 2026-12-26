@@ -256,7 +256,7 @@ final class SemanticMemory {
             if isQuestion { score += s.isQuestion ? -0.4 : 0.15 }
             if s.key == currentKey || exclude.contains(s.id) { score -= 1.5 }   // do not simply echo your message
             if boundary != nil { score -= 3 }
-            if s.id == ownID { score += 0.8 }      // freshly written for this message: give it a real chance
+            if s.id == ownID { score += 0.5 }      // freshly written for this message
             else if s.byAI == true && evidence == 0 { score -= 0.3 }   // old own sentences without feedback
             var cand = Candidate(text: s.text, score: score, experience: exp, evidence: evidence, topic: topic,
                                  time: time, timeReason: timeInfo.1)
@@ -268,9 +268,19 @@ final class SemanticMemory {
         }
         guard !scored.isEmpty else { return nil }
         scored.sort { $0.1.score > $1.1.score }
-        let top = Array(scored.prefix(5))
+        var top = Array(scored.prefix(5))
+        // the reply written for this message is always weighed, even if your sentences score higher
+        if let oid = ownID, !top.contains(where: { $0.0.id == oid }), let own = scored.first(where: { $0.0.id == oid }) {
+            if top.count >= 5 { top.removeLast() }
+            top.append(own)
+        }
         // mostly the best, sometimes a close runner-up (so it can discover better answers)
-        let weights = top.map { exp(2.5 * ($0.1.score - top[0].1.score)) }
+        var weights = top.map { exp(2.5 * ($0.1.score - top[0].1.score)) }
+        // the own reply gets a fair chance (about 3 in 10) unless it has collected bad experience
+        if let oid = ownID, let k = top.firstIndex(where: { $0.0.id == oid }), top[k].1.experience >= 0 {
+            let others = weights.enumerated().filter { $0.offset != k }.map { $0.element }.reduce(0, +)
+            weights[k] = max(weights[k], 0.43 * others)
+        }
         var r = Double.random(in: 0..<weights.reduce(0, +))
         var chosen = 0
         for (i, w) in weights.enumerated() {

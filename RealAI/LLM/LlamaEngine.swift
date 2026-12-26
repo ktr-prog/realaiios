@@ -212,6 +212,10 @@ final class WriterModel {
     private var cache: [String: (state: [UInt8], count: Int)] = [:]
     private var cacheOrder: [String] = []
 
+    func setThreads(_ n: Int32) {
+        if let c = ctx { llama_set_n_threads(c, n, n) }
+    }
+
     /// One chat turn → the model's answer (greedy). `fixedSystem` never changes, so its computed state
     /// is kept and only `system` (date, known notes) and `user` are computed each time.
     /// Stops as soon as the JSON object is closed.
@@ -288,6 +292,7 @@ final class WriterModel {
     static let isAvailable = false
     init(path: String) throws { throw AppError("Dieser Build enthält kein Schreib-Modell.") }
     func generate(fixedSystem: String, system: String, user: String, maxTokens: Int) throws -> String { return "" }
+    func setThreads(_ n: Int32) {}
 }
 
 #endif

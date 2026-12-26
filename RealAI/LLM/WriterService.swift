@@ -106,7 +106,13 @@ final class WriterService: NSObject, URLSessionDownloadDelegate {
     // MARK: Running
 
     /// Runs the model once. `completion` (main thread) gets the text or an error message, and the seconds it took.
-    func generate(fixedSystem: String, system: String, user: String, maxTokens: Int,
+    /// true when the phone is getting warm: background work pauses, threads are reduced
+    static var isWarm: Bool {
+        let t = ProcessInfo.processInfo.thermalState
+        return t == .serious || t == .critical
+    }
+
+    func generate(fixedSystem: String, system: String, user: String, maxTokens: Int, threads: Int32 = 2,
                   completion: @escaping (String?, String?, Double) -> Void) {
         guard let url = modelURL else {
             completion(nil, "Schreib-Modell nicht geladen.", 0)
@@ -118,6 +124,7 @@ final class WriterService: NSObject, URLSessionDownloadDelegate {
             var error: String?
             do {
                 if self?.model == nil { self?.model = try WriterModel(path: url.path) }
+                self?.model?.setThreads(WriterService.isWarm ? 1 : threads)
                 text = try self?.model?.generate(fixedSystem: fixedSystem, system: system, user: user, maxTokens: maxTokens)
             } catch let e {
                 error = e.localizedDescription

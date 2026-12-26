@@ -69,7 +69,7 @@ final class MemoryWriter {
     func analyze(message: String, known: [String] = [], now: Date, completion: @escaping (Analysis) -> Void) {
         let user = "Nachricht: \"\(message.replacingOccurrences(of: "\"", with: "'"))\""
         WriterService.shared.generate(fixedSystem: MemoryWriter.fixedPrompt, system: dynamicPrompt(now: now, known: known),
-                                      user: user, maxTokens: 180) { text, error, seconds in
+                                      user: user, maxTokens: 140) { text, error, seconds in
             var a = MemoryWriter.parse(text ?? "", now: now)
             a.seconds = seconds
             if let e = error { a.error = e }
@@ -102,8 +102,9 @@ final class MemoryWriter {
                 return
             }
             let s = todo[i]
+            // one thread only: slower, but keeps the phone cool
             WriterService.shared.generate(fixedSystem: MemoryWriter.tonePrompt, system: "",
-                                          user: "Satz: \"\(s.text.prefix(200))\"", maxTokens: 5) { text, _, _ in
+                                          user: "Satz: \"\(s.text.prefix(200))\"", maxTokens: 5, threads: 1) { text, _, _ in
                 // unknown answers count as "neutral", so the sentence is not asked again and again
                 let tone = SemanticMemory.match(text, in: SemanticMemory.tones) ?? "neutral"
                 SentenceStore.shared.setTone(id: s.id, tone: tone)
@@ -117,7 +118,8 @@ final class MemoryWriter {
     func describeWhileCharging() {
         UIDevice.current.isBatteryMonitoringEnabled = true
         let state = UIDevice.current.batteryState
-        guard state == .charging || state == .full, UIApplication.shared.applicationState == .active else { return }
+        guard state == .charging || state == .full, UIApplication.shared.applicationState == .active,
+              ProcessInfo.processInfo.thermalState == .nominal else { return }
         describeSentences(count: 10) { [weak self] in
             guard !SentenceStore.shared.untoned(limit: 1).isEmpty else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.describeWhileCharging() }
@@ -127,6 +129,13 @@ final class MemoryWriter {
     var toneProgress: (done: Int, total: Int) {
         let texts = SentenceStore.shared.sentences.filter { !$0.isImage }
         return (texts.filter { $0.tone != nil }.count, texts.count)
+    }
+
+    /// Very short messages without emojis ("ok", "haha") are not worth running the model.
+    static func worthReading(_ text: String) -> Bool {
+        let hasEmoji = text.unicodeScalars.contains { (0x1F300...0x1FAFF).contains($0.value) || (0x2600...0x27BF).contains($0.value) }
+        let words = text.split { $0 == " " || $0 == "\n" }.count
+        return hasEmoji || words > 2 || text.count > 15
     }
 
     // MARK: Checking what it wrote

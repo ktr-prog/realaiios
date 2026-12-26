@@ -606,6 +606,14 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
         let text = context.compactMap { store.sentence($0)?.text }.joined(separator: "\n")
         let message = text.isEmpty ? query : text
+        // save heat: no model run for "ok"/"haha", and none while the phone is warm
+        if WriterService.isWarm || !MemoryWriter.worthReading(message) {
+            var a = MemoryWriter.Analysis(raw: "")
+            a.error = WriterService.isWarm ? "Pause, das Handy ist warm" : "Nachricht zu kurz, nicht gelesen (spart Akku und Wärme)"
+            turn.analysis = a
+            MeaningService.shared.ensureVectors(ids, completion: proceed)
+            return
+        }
         MeaningService.shared.ensureVectors(ids) { [weak self] in
             guard let self = self else { return }
             let mem = SemanticMemory.shared
@@ -619,9 +627,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                     if !saved.isEmpty { self?.appendNote("💾 Gemerkt: " + saved.joined(separator: " · ")) }
                     self?.annotate(turn)
                 }
-                // describe a few stored sentences (tone) while we are at it
+                // describing the tone of stored sentences only happens while charging (and cool)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                    MemoryWriter.shared.describeSentences(count: 2)
                     MemoryWriter.shared.describeWhileCharging()
                 }
                 guard !turn.proceeded else { return }
