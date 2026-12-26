@@ -18,7 +18,6 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private var inputBottom: NSLayoutConstraint!
 
     private var typingVisible = false
-    private var modelStatus: String?
     private var replyToken = 0
 
     // MARK: Lifecycle
@@ -39,15 +38,13 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "⚙️", style: .plain, target: self, action: #selector(openSettings))
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(title: "🧠", style: .plain, target: self, action: #selector(openMemory)),
-            UIBarButtonItem(title: "📅", style: .plain, target: self, action: #selector(openCalendar))
+            UIBarButtonItem(title: "💭", style: .plain, target: self, action: #selector(openThoughts))
         ]
         navigationItem.backBarButtonItem = UIBarButtonItem(title: "Chat", style: .plain, target: nil, action: nil)
 
         setUpTable()
         setUpInputBar()
 
-        NotificationCenter.default.addObserver(self, selector: #selector(modelProgress(_:)),
-                                               name: LLMService.progress, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshDates),
                                                name: UIApplication.willEnterForegroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)),
@@ -69,7 +66,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         scrollToBottom(animated: false)
-        LLMService.shared.warmUp(facts: UserFacts.shared.promptBlock())   // load the model while you type
+        MeaningService.shared.indexAll()   // reads new sentences into the meaning memory
     }
 
     deinit {
@@ -188,13 +185,6 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         ])
     }
 
-    @objc private func modelProgress(_ note: Notification) {
-        modelStatus = note.object as? String
-        guard typingVisible else { return }
-        let ip = IndexPath(row: log.messages.count, section: 0)
-        (tableView.cellForRow(at: ip) as? TypingCell)?.setStatus(modelStatus)
-    }
-
     @objc private func refreshDates() {
         tableView.reloadData()
     }
@@ -225,9 +215,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         navigationController?.pushViewController(MemoryViewController(), animated: true)
     }
 
-    @objc private func openCalendar() {
+    @objc private func openThoughts() {
         field.resignFirstResponder()
-        navigationController?.pushViewController(CalendarViewController(), animated: true)
+        navigationController?.pushViewController(ThoughtsViewController(), animated: true)
     }
 
     // MARK: Table
@@ -243,7 +233,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if indexPath.row >= log.messages.count {
             let cell = tableView.dequeueReusableCell(withIdentifier: TypingCell.reuseID, for: indexPath) as! TypingCell
-            cell.setStatus(modelStatus)
+            cell.setStatus(nil)
             return cell
         }
         let m = log.messages[indexPath.row]
@@ -257,10 +247,13 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         let isUser = (m.kind == .user)
         var caption = m.date.map { ChatDates.time($0) }
         var vote: Int?
-        if !isUser, m.experienceID != nil {
-            vote = m.vote
-            if let n = m.learnedFrom { caption = (caption.map { $0 + " · " } ?? "") + "gelernt aus \(n) Beispiel\(n == 1 ? "" : "en")" }
-        } else if !isUser, let sid = m.sentenceID {
+        var thoughtID: String?
+        if !isUser, let tid = m.thoughtID, let t = SemanticMemory.shared.thought(tid) {
+            thoughtID = tid
+            let n = t.candidates.indices.contains(t.chosen) ? t.candidates[t.chosen].evidence : 0
+            caption = (caption.map { $0 + " · " } ?? "") + (n > 0 ? "aus \(n) Erfahrung\(n == 1 ? "" : "en")" : "neu ausprobiert")
+        }
+        if !isUser, let sid = m.sentenceID {
             if store.sentence(sid) != nil {
                 vote = m.vote
             } else {
@@ -277,7 +270,13 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         cell.configure(text: text, image: image, isUser: isUser, vote: vote, captionText: caption,
                        headerText: headerText(at: indexPath.row),
                        reactions: reactionList.isEmpty ? nil : reactionList.joined(separator: " "),
-                       maxBubbleWidth: maxBubbleWidth)
+                       maxBubbleWidth: maxBubbleWidth, showThought: thoughtID != nil)
+        if let tid = thoughtID {
+            cell.onThought = { [weak self] in
+                guard let t = SemanticMemory.shared.thought(tid) else { return }
+                self?.navigationController?.pushViewController(ThoughtDetailViewController(thought: t), animated: true)
+            }
+        }
 
         let id = m.id
         cell.onUp = { [weak self] in self?.vote(messageID: id, value: 1) }
@@ -350,6 +349,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         return nil
     }
 
+    /// Your sentence that the last AI message answered (for the situation of that message).
+    private func sentenceBeforeLastAI() -> String? {
+        guard let i = log.messages.lastIndex(where: { $0.kind == .ai }) else { return nil }
+        return log.messages[..<i].last(where: { $0.kind == .user && $0.sentenceID != nil })?.sentenceID
+    }
+
     // MARK: Sending text
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -367,18 +372,19 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         let now = Date()
         var context: [String] = []
         var lastID: String?
-        for seg in engine.learn(from: text, afterAI: lastAISentence(), date: now) {
+        let answered = lastAISentence()
+        let before = sentenceBeforeLastAI()
+        for seg in engine.learn(from: text, afterAI: answered, date: now) {
             let m = ChatMessage(kind: .user, text: seg.text, sentenceID: seg.sentence?.id)
             appendMessage(m)
             lastID = m.id
             if let id = seg.sentence?.id { context.append(id) }
         }
-        DayStats.shared.record(text, date: now)
         let newFacts = UserFacts.shared.learn(from: text)
         if !newFacts.isEmpty {
             appendNote("💾 Gemerkt: " + newFacts.map { "\($0.category): \($0.value)" }.joined(separator: " · "))
         }
-        scheduleReply(query: text, context: context, reactTo: lastID)
+        scheduleReply(query: text, context: context, reactTo: lastID, answered: answered, before: before)
     }
 
     // MARK: Sending pictures
@@ -415,7 +421,6 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     private func cancelPendingReply() {
         replyToken += 1
-        LLMService.shared.cancelReply()
         setTyping(false)
     }
 
@@ -435,7 +440,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         return Settings.typingSpeed == 0 ? 0 : Double.random(in: 0.5...1.2)
     }
 
-    private func scheduleReply(query: String, context: [String], reactTo messageID: String?) {
+    private func scheduleReply(query: String, context: [String], reactTo messageID: String?,
+                               answered: String? = nil, before: String? = nil) {
         let token = replyToken
         DispatchQueue.main.asyncAfter(deadline: .now() + readingDelay()) { [weak self] in
             guard let self = self, token == self.replyToken else { return }
@@ -450,64 +456,52 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 }
             }
 
-            if LLMService.shared.isUsable {
-                self.modelReply(query: query, context: context, token: token)
+            if MeaningService.shared.isReady, !query.isEmpty {
+                self.meaningReply(query: query, context: context, token: token, answered: answered, before: before)
                 return
             }
             self.sentenceReply(query: query, context: context, token: token)
         }
     }
 
-    /// Reply from the Gemma language model (several short bubbles), plus a fitting picture from memory.
-    private func modelReply(query: String, context: [String], token: Int) {
+    /// Reply chosen by meaning and learned experience (the reasoning is saved as a thought).
+    private func meaningReply(query: String, context: [String], token: Int, answered: String?, before: String?) {
         setTyping(true)
-        let now = Date()
-        // what k-AI learned: similar situations with your 👍/👎 and reactions, plus things due now
-        let examples = ExperienceStore.shared.examples(for: query, date: now)
-        let extra = [UserFacts.shared.dueBlock(now: now), examples.promptBlock].filter { !$0.isEmpty }.joined(separator: "\n")
-        LLMService.shared.respond(messages: log.messages, facts: UserFacts.shared.promptBlock(), extra: extra) { [weak self] result in
+        let ids = context + [answered, before].compactMap { $0 }
+        MeaningService.shared.ensureVectors(ids) { [weak self] in
             guard let self = self, token == self.replyToken else { return }
-            switch result {
-            case .success(let lines) where !lines.isEmpty:
-                let expID = ExperienceStore.shared.add(context: query.isEmpty ? "(Foto)" : query,
-                                                        reply: lines.joined(separator: "\n"), date: now)
-                self.postLines(lines, index: 0, token: token, experienceID: expID, learnedFrom: examples.count) { [weak self] in
-                    guard let self = self else { return }
-                    if Settings.speechEnabled { self.speech.speak(lines.joined(separator: " ")) }
-                    if let img = self.engine.pickImage(query: query, contextIDs: context, date: Date()) {
-                        self.showReply(img, context: context, token: token, completion: nil)
-                    }
+            let mem = SemanticMemory.shared
+            // learn from your answer: "after something like A, I say B"
+            if let a = answered, let va = mem.vector(a), let aText = self.store.sentence(a)?.text {
+                let situationA = mem.situation(latest: va, previous: before.flatMap { mem.vector($0) })
+                for id in context where id != a {
+                    mem.addExperience(sentenceID: id, context: situationA, reward: 0.6,
+                                      reason: "deine Antwort auf „\(aText.prefix(60))“")
                 }
-            case .success:
-                self.setTyping(false)
-                self.sentenceReply(query: query, context: context, token: token)
-            case .failure(let error):
-                self.setTyping(false)
-                self.appendNote("Sprachmodell: \(error.localizedDescription) – ich antworte mit der Satz-KI.")
-                self.sentenceReply(query: query, context: context, token: token)
             }
-        }
-    }
-
-    private func postLines(_ lines: [String], index: Int, token: Int, experienceID: String, learnedFrom: Int,
-                           completion: @escaping () -> Void) {
-        guard index < lines.count else {
-            completion()
-            return
-        }
-        let line = lines[index]
-        let factor: Double = [0: 0.0, 1: 0.5, 3: 1.6][Settings.typingSpeed] ?? 1.0
-        let delay = index == 0 ? 0 : min(4, (0.3 + Double(line.count) * 0.04) * factor)
-        if delay > 0 { setTyping(true) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self = self, token == self.replyToken else { return }
-            self.setTyping(false)
-            var m = ChatMessage(kind: .ai, text: line)
-            m.experienceID = experienceID
-            if index == lines.count - 1, learnedFrom > 0 { m.learnedFrom = learnedFrom }
-            self.appendMessage(m)
-            self.postLines(lines, index: index + 1, token: token, experienceID: experienceID,
-                           learnedFrom: learnedFrom, completion: completion)
+            let vectors = context.compactMap { mem.vector($0) }
+            guard let first = vectors.first else {
+                self.setTyping(false)
+                self.sentenceReply(query: query, context: context, token: token)
+                return
+            }
+            var sum = [Float](repeating: 0, count: first.count)
+            for v in vectors { for i in sum.indices where i < v.count { sum[i] += v[i] } }
+            let q = SemanticMemory.normalized(sum)
+            let situation = mem.situation(latest: q, previous: answered.flatMap { mem.vector($0) })
+            let isQuestion = query.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+            guard let result = mem.choose(message: query, messageVector: q, situation: situation,
+                                          exclude: Set(context), isQuestion: isQuestion, date: Date()) else {
+                self.setTyping(false)
+                self.sentenceReply(query: query, context: context, token: token)
+                return
+            }
+            self.showReply(result.0, context: context, token: token, thoughtID: result.1.id) { [weak self] in
+                guard let self = self else { return }
+                if let img = self.engine.pickImage(query: query, contextIDs: context, date: Date()) {
+                    self.showReply(img, context: context, token: token, completion: nil)
+                }
+            }
         }
     }
 
@@ -532,13 +526,15 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
-    private func showReply(_ s: Sentence, context: [String], token: Int, completion: (() -> Void)?) {
+    private func showReply(_ s: Sentence, context: [String], token: Int, thoughtID: String? = nil, completion: (() -> Void)?) {
         let duration = typingDuration(for: s)
         if duration > 0 { setTyping(true) }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             guard let self = self, token == self.replyToken else { return }
             self.setTyping(false)
-            self.appendMessage(ChatMessage(kind: .ai, text: s.text, sentenceID: s.id, contextIDs: context, imageName: s.image))
+            var m = ChatMessage(kind: .ai, text: s.text, sentenceID: s.id, contextIDs: context, imageName: s.image)
+            m.thoughtID = thoughtID
+            self.appendMessage(m)
             if Settings.speechEnabled, !s.isImage { self.speech.speak(s.text) }
             completion?()
         }
@@ -553,24 +549,13 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private func vote(messageID: String, value: Int) {
         guard let index = log.index(of: messageID) else { return }
         var m = log.messages[index]
-        if m.kind == .ai, let exp = m.experienceID {
-            // one vote per k-AI reply: all its bubbles show the same vote
-            let new = (m.vote == value) ? 0 : value
-            ExperienceStore.shared.vote(id: exp, old: m.vote, new: new, date: m.date ?? Date())
-            for (i, other) in log.messages.enumerated() where other.experienceID == exp {
-                var o = other
-                o.vote = new
-                log.update(o)
-                UIView.performWithoutAnimation {
-                    tableView.reloadRows(at: [IndexPath(row: i, section: 0)], with: .none)
-                }
-            }
-            if new == 1 { showFace("face_encourage") } else if new == -1 { showFace("face_discourage") }
-            return
-        }
         guard m.kind == .ai, let sid = m.sentenceID, store.sentence(sid) != nil else { return }
         let new = (m.vote == value) ? 0 : value
         engine.applyVote(sentenceID: sid, old: m.vote, new: new, contextIDs: m.contextIDs, date: m.date ?? Date())
+        if let tid = m.thoughtID, new != m.vote {
+            let note = new == 1 ? "👍 von dir: passt in solchen Situationen" : new == -1 ? "👎 von dir: passt hier nicht" : "Bewertung zurückgenommen"
+            SemanticMemory.shared.feedback(thoughtID: tid, reward: Float(new - m.vote), note: note)
+        }
         m.vote = new
         log.update(m)
         reloadMessage(messageID)
@@ -604,8 +589,22 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         guard let i = log.index(of: messageID) else { return }
         var m = log.messages[i]
         engine.learnUserReaction(stems: stems(of: m), old: m.userReaction, new: new)
-        if let exp = m.experienceID {
-            ExperienceStore.shared.react(id: exp, old: m.userReaction, new: new, date: m.date ?? Date())
+        if let tid = m.thoughtID {
+            func reward(_ r: String?) -> Float {
+                switch r {
+                case "❤️"?, "👍"?: return 0.7
+                case "😂"?: return 0.6
+                case "‼️"?: return 0.5
+                case "👎"?: return -1.0
+                case "❓"?: return -0.6
+                default: return 0
+                }
+            }
+            let delta = reward(new) - reward(m.userReaction)
+            if delta != 0 {
+                SemanticMemory.shared.feedback(thoughtID: tid, reward: delta,
+                                               note: "Reaktion \(new ?? "entfernt") \(delta > 0 ? "→ passt" : "→ passt eher nicht")")
+            }
         }
         m.userReaction = new
         log.update(m)

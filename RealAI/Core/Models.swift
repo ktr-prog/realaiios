@@ -346,6 +346,8 @@ struct ChatMessage: Codable {
     var experienceID: String?
     /// k-AI reply: how many learned examples were used
     var learnedFrom: Int?
+    /// meaning-based reply: its recorded reasoning ("Gedanken")
+    var thoughtID: String?
 
     init(kind: Kind, text: String, sentenceID: String? = nil, contextIDs: [String] = [], imageName: String? = nil) {
         self.kind = kind

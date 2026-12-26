@@ -60,6 +60,7 @@ final class BubbleCell: UITableViewCell {
     private let footer = UIStackView()
     private let upButton = UIButton(type: .system)
     private let downButton = UIButton(type: .system)
+    private let thoughtButton = UIButton(type: .system)
     private let caption = UILabel()
 
     private var maxWidth: NSLayoutConstraint!
@@ -83,6 +84,7 @@ final class BubbleCell: UITableViewCell {
     var onTap: (() -> Void)?
     var onLongPress: ((UIView) -> Void)?
     var onReactionTap: ((UIView) -> Void)?
+    var onThought: (() -> Void)?
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -147,6 +149,12 @@ final class BubbleCell: UITableViewCell {
         upButton.addTarget(self, action: #selector(upTapped), for: .touchUpInside)
         downButton.addTarget(self, action: #selector(downTapped), for: .touchUpInside)
 
+        thoughtButton.setTitle("💭", for: .normal)
+        thoughtButton.titleLabel?.font = UIFont.systemFont(ofSize: 13)
+        thoughtButton.contentEdgeInsets = UIEdgeInsets(top: 3, left: 6, bottom: 3, right: 6)
+        thoughtButton.addTarget(self, action: #selector(thoughtTapped), for: .touchUpInside)
+        footer.addArrangedSubview(thoughtButton)
+
         caption.font = UIFont.systemFont(ofSize: 11)
         caption.textColor = Theme.secondary
         footer.addArrangedSubview(caption)
@@ -197,12 +205,14 @@ final class BubbleCell: UITableViewCell {
         onTap = nil
         onLongPress = nil
         onReactionTap = nil
+        onThought = nil
         photo.image = nil
     }
 
     /// vote: nil hides the 👍/👎 buttons (your own bubbles); otherwise your current vote (-1, 0, +1).
     func configure(text: String, image: UIImage?, isUser: Bool, vote: Int?, captionText: String?,
-                   headerText: String?, reactions: String?, maxBubbleWidth: CGFloat) {
+                   headerText: String?, reactions: String?, maxBubbleWidth: CGFloat, showThought: Bool = false) {
+        thoughtButton.isHidden = !showThought
         header.text = headerText
         header.isHidden = (headerText == nil)
         headerTop.constant = headerText == nil ? 2 : 12
@@ -257,7 +267,7 @@ final class BubbleCell: UITableViewCell {
         }
         caption.text = captionText
         caption.isHidden = (captionText == nil)
-        footer.isHidden = (vote == nil && captionText == nil)
+        footer.isHidden = (vote == nil && captionText == nil && !showThought)
     }
 
     private func setInsets(vertical: CGFloat, horizontal: CGFloat) {
@@ -268,6 +278,7 @@ final class BubbleCell: UITableViewCell {
     }
 
     @objc private func upTapped() { onUp?() }
+    @objc private func thoughtTapped() { onThought?() }
     @objc private func downTapped() { onDown?() }
     @objc private func bubbleTapped() { onTap?() }
     @objc private func reactionTapped() { onReactionTap?(reactionButton) }

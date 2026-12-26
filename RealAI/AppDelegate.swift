@@ -19,30 +19,29 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     /// "Open in Real AI" / AirDrop of a .gguf model file.
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
-        guard ["gguf", "ple"].contains(url.pathExtension.lowercased()) else { return false }
-        LLMService.shared.importModel(from: url)
+        guard url.pathExtension.lowercased() == "gguf" else { return false }
+        MeaningService.shared.importModel(from: url)
         return true
     }
 
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
-        if identifier == LLMService.backgroundSessionID {
-            LLMService.shared.backgroundCompletion = completionHandler
-            _ = LLMService.shared.status   // recreates the session so it receives the events
+        if identifier == MeaningService.backgroundSessionID {
+            MeaningService.shared.backgroundCompletion = completionHandler
+            _ = MeaningService.shared.status   // recreates the session so it receives the events
         } else {
             completionHandler()
         }
     }
 
     func applicationWillEnterForeground(_ application: UIApplication) {
-        LLMService.shared.warmUp(facts: UserFacts.shared.promptBlock())
+        MeaningService.shared.indexAll()
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
-        LLMService.shared.suspend()
         SentenceStore.shared.saveNow(sync: true)
         ChatLog.shared.saveNow(sync: true)
-        ExperienceStore.shared.saveNow()
+        SemanticMemory.shared.saveNow(sync: true)
     }
 
     func applicationWillTerminate(_ application: UIApplication) {

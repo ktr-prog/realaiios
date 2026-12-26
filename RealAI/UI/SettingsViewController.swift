@@ -3,10 +3,10 @@ import UIKit
 final class SettingsViewController: UITableViewController, UIDocumentPickerDelegate {
 
     private let speech = SpeechManager.shared
-    private let llm = LLMService.shared
+    private let meaning = MeaningService.shared
 
     private enum Section: Int, CaseIterable {
-        case model, persona, voice, chat, data, info
+        case model, voice, chat, data, info
     }
 
     init() {
@@ -21,14 +21,14 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         super.viewDidLoad()
         title = "Einstellungen"
         Theme.style(tableView)
-        NotificationCenter.default.addObserver(self, selector: #selector(llmChanged), name: LLMService.didChange, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(modelChanged), name: MeaningService.didChange, object: nil)
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
     }
 
-    @objc private func llmChanged() {
+    @objc private func modelChanged() {
         UIView.performWithoutAnimation {
             tableView.reloadSections(IndexSet(integer: Section.model.rawValue), with: .none)
         }
@@ -44,12 +44,12 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     }
 
     private var modelStatusText: String {
-        switch llm.status {
+        switch meaning.status {
         case .notInBuild: return "Nicht im Build"
-        case .notDownloaded: return "Laden (\(LLMService.approxSize))"
-        case .importing: return "Wird importiert …"
-        case .preparing(let p): return "Wird vorbereitet … \(Int(p * 100)) %"
+        case .notDownloaded: return "Laden (\(MeaningService.approxSize))"
         case .downloading(let p): return "Lädt … \(Int(p * 100)) %"
+        case .importing: return "Wird importiert …"
+        case .indexing(let a, let b): return "Liest ein … \(a)/\(b)"
         case .ready: return "Bereit"
         case .failed: return "Fehler – tippen"
         }
@@ -64,7 +64,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
         case .model: return 4
-        case .persona: return 2
         case .voice: return 2
         case .chat: return 1
         case .data: return 4
@@ -74,8 +73,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch Section(rawValue: section)! {
-        case .model: return "Sprachmodell (\(LLMService.modelDescription))"
-        case .persona: return "Figur"
+        case .model: return "Bedeutungs-Modell"
         case .voice: return "Vorlesen"
         case .chat: return "Chat"
         case .data: return "Daten"
@@ -86,21 +84,17 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch Section(rawValue: section)! {
         case .model:
-            switch llm.status {
+            switch meaning.status {
             case .notInBuild:
-                return "Dieser Build enthält llama.cpp nicht (der Bau für iOS 12 ist gescheitert). Die KI antwortet mit deinen eigenen Sätzen."
+                return "Dieser Build enthält llama.cpp nicht. Real AI vergleicht dann nur Wörter."
             case .failed(let e):
                 return e
-            case .ready where llm.isBigModel:
-                return "Installiert ist noch das große Gemma 4 – auf älteren iPhones sehr langsam. Tippe auf das Modell, um zu \(LLMService.modelDescription) (\(LLMService.approxSize)) zu wechseln."
             default:
-                return "Mit Modell schreibt \(Persona.name) eigene Antworten, komplett auf dem Gerät. Ohne Modell antwortet die Satz-KI mit deinen Sätzen.\n\n" +
-                       "Die Datei „\(LLMService.fileName)“ liegt in der Dateien-App unter „Auf meinem iPhone › Real AI“. Du kannst sie kopieren, " +
-                       "per AirDrop an ein anderes Gerät schicken („Modell teilen“) und dort über „Modell importieren“ oder „Öffnen in Real AI“ einspielen – ganz ohne Internet. " +
-                       "Der Download läuft auch weiter, wenn die App geschlossen ist."
+                return "Das Bedeutungs-Modell (\(MeaningService.modelDescription)) schreibt keinen Text. Es erkennt, was ein Satz bedeutet, " +
+                       "auch bei ganz anderer Wortwahl. Damit lernt Real AI aus deinen Antworten, 👍/👎 und Reaktionen, welcher Satz in welche Situation passt. " +
+                       "Was dabei passiert, siehst du im Tab 💭 Gedanken.\n\n" +
+                       "Die Datei „\(MeaningService.fileName)“ liegt in der Dateien-App unter „Real AI“ und lässt sich per AirDrop teilen und hier importieren."
             }
-        case .persona:
-            return "Der Name kostet keine Leistung. Ein längerer Prompt verlängert nur das erste Einlesen."
         case .voice:
             return "Benutzt die deutsche iOS-Systemstimme."
         default:
@@ -121,34 +115,26 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         Theme.style(cell)
         switch Section(rawValue: indexPath.section)! {
         case .model:
-            if indexPath.row == 0 {
-                cell.textLabel?.text = "Zum Chatten nutzen"
+            switch indexPath.row {
+            case 0:
+                cell.textLabel?.text = "Bedeutung verstehen"
                 let sw = UISwitch()
                 sw.isOn = Settings.llmEnabled
-                sw.isEnabled = LlamaEngine.isAvailable
-                sw.addTarget(self, action: #selector(llmSwitchChanged(_:)), for: .valueChanged)
+                sw.isEnabled = MeaningModel.isAvailable
+                sw.addTarget(self, action: #selector(modelSwitchChanged(_:)), for: .valueChanged)
                 cell.accessoryView = sw
                 cell.selectionStyle = .none
-            } else if indexPath.row == 1 {
-                cell.textLabel?.text = LLMService.displayName
+            case 1:
+                cell.textLabel?.text = "Modell"
                 cell.detailTextLabel?.text = modelStatusText
                 cell.accessoryType = .disclosureIndicator
-            } else if indexPath.row == 2 {
+            case 2:
                 cell.textLabel?.text = "Modell importieren (Dateien)"
                 cell.textLabel?.textColor = Theme.accent
-            } else {
+            default:
                 cell.textLabel?.text = "Modell teilen (AirDrop, Dateien)"
-                cell.textLabel?.textColor = llm.isDownloaded ? Theme.accent : Theme.secondary
+                cell.textLabel?.textColor = meaning.modelURL != nil ? Theme.accent : Theme.secondary
             }
-        case .persona:
-            if indexPath.row == 0 {
-                cell.textLabel?.text = "Name"
-                cell.detailTextLabel?.text = Persona.name
-            } else {
-                cell.textLabel?.text = "Prompt bearbeiten"
-                cell.detailTextLabel?.text = Settings.customPrompt == nil ? "Standard" : "Eigener"
-            }
-            cell.accessoryType = .disclosureIndicator
         case .voice:
             if indexPath.row == 0 {
                 cell.textLabel?.text = "Antworten vorlesen"
@@ -166,16 +152,16 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             cell.detailTextLabel?.text = typingName(Settings.typingSpeed)
             cell.accessoryType = .disclosureIndicator
         case .data:
-            cell.textLabel?.text = ["Gedächtnis löschen", "Erinnerungen über dich löschen", "Lerngedächtnis von \(Persona.name) löschen", "Chatverlauf löschen"][indexPath.row]
+            cell.textLabel?.text = ["Gedächtnis löschen", "Erinnerungen über dich löschen", "Gedanken und Erfahrungen löschen", "Chatverlauf löschen"][indexPath.row]
             cell.textLabel?.textColor = Theme.destructive
         case .info:
             cell.textLabel?.numberOfLines = 0
             cell.textLabel?.font = UIFont.systemFont(ofSize: 13)
             cell.textLabel?.textColor = Theme.secondary
             cell.textLabel?.text =
-                "\(Persona.name) ist eine KI. Antworten des Sprachmodells sind maschinell erzeugt und können falsch sein. " +
+                "Real AI antwortet nur mit Sätzen und Bildern, die du ihr gegeben hast, und lernt aus deinem Feedback. " +
                 "Alles bleibt auf diesem Gerät (Ordner „Real AI“ in der Dateien-App).\n\n" +
-                "Modell: Gemma 3 270M von Google (Gemma-Lizenz), läuft über llama.cpp. \(Persona.name) lernt aus deinen Bewertungen und Reaktionen (Datei k-AI-lernen.json). " +
+                "Bedeutungs-Modell: multilingual-e5-small (MIT-Lizenz), läuft über llama.cpp. " +
                 "Idee und ursprüngliche Logik: „Real AI (text)“ von Oblivionburn."
             cell.selectionStyle = .none
         }
@@ -187,8 +173,9 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         if !sender.isOn { speech.stop() }
     }
 
-    @objc private func llmSwitchChanged(_ sender: UISwitch) {
+    @objc private func modelSwitchChanged(_ sender: UISwitch) {
         Settings.llmEnabled = sender.isOn
+        if sender.isOn { meaning.indexAll() }
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -201,10 +188,8 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             case 3: shareModel(from: tableView.cellForRow(at: indexPath))
             default: break
             }
-        case .persona:
-            if indexPath.row == 0 { editName() } else { navigationController?.pushViewController(PromptEditorViewController(), animated: true) }
         case .voice:
-            if indexPath.row == 1 { speech.speak("Hallo, ich bin \(Persona.name). So klinge ich.") }
+            if indexPath.row == 1 { speech.speak("Hallo, ich bin Real AI. So klinge ich.") }
         case .chat:
             pickTypingSpeed()
         case .data:
@@ -223,84 +208,67 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     }
 
     private func modelTapped() {
-        switch llm.status {
+        switch meaning.status {
         case .notInBuild:
-            simpleAlert("Nicht verfügbar", "Dieser Build enthält kein Sprachmodell.")
+            simpleAlert("Nicht verfügbar", "Dieser Build enthält kein Bedeutungs-Modell.")
         case .importing:
             simpleAlert("Import läuft", "Bitte warten, die Datei wird kopiert.")
-        case .preparing:
-            simpleAlert("Vorbereitung läuft", "k-AI wird einmalig für dein iPhone umgebaut. Bitte die App geöffnet lassen.")
-        case .notDownloaded, .failed:
-            let a = UIAlertController(title: "\(LLMService.displayName) laden?",
-                                      message: "Etwa \(LLMService.approxSize) von Hugging Face. Am besten im WLAN, mit genug freiem Speicher. App bitte geöffnet lassen.",
+        case .indexing:
+            simpleAlert("Liest ein", "Deine gespeicherten Sätze werden gerade verstanden. Das passiert nur einmal.")
+        case .notDownloaded:
+            let a = UIAlertController(title: "Bedeutungs-Modell laden?",
+                                      message: "Etwa \(MeaningService.approxSize) von Hugging Face. Der Download läuft auch weiter, wenn die App geschlossen ist.",
                                       preferredStyle: .alert)
-            a.addAction(UIAlertAction(title: "Laden", style: .default) { [weak self] _ in self?.llm.startDownload(fresh: true) })
+            a.addAction(UIAlertAction(title: "Laden", style: .default) { [weak self] _ in self?.meaning.startDownload() })
             a.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+            present(a, animated: true, completion: nil)
+        case .failed(let e):
+            let a = UIAlertController(title: "Fehler", message: e, preferredStyle: .alert)
+            if meaning.modelURL == nil {
+                a.addAction(UIAlertAction(title: "Erneut laden", style: .default) { [weak self] _ in self?.meaning.startDownload() })
+            } else {
+                a.addAction(UIAlertAction(title: "Nochmal versuchen", style: .default) { [weak self] _ in self?.meaning.retry() })
+                a.addAction(UIAlertAction(title: "Modell löschen", style: .destructive) { [weak self] _ in self?.meaning.deleteModel() })
+            }
+            a.addAction(UIAlertAction(title: "Schließen", style: .cancel, handler: nil))
             present(a, animated: true, completion: nil)
         case .downloading:
             let a = UIAlertController(title: "Download pausieren?", message: "Er kann später fortgesetzt werden.", preferredStyle: .alert)
-            a.addAction(UIAlertAction(title: "Pausieren", style: .destructive) { [weak self] _ in self?.llm.cancelDownload() })
+            a.addAction(UIAlertAction(title: "Pausieren", style: .destructive) { [weak self] _ in self?.meaning.cancelDownload() })
             a.addAction(UIAlertAction(title: "Weiter laden", style: .cancel, handler: nil))
             present(a, animated: true, completion: nil)
         case .ready:
-            let a = UIAlertController(title: LLMService.displayName, message: "Das Modell ist installiert.", preferredStyle: .alert)
-            if llm.isBigModel {
-                a.addAction(UIAlertAction(title: "Zu \(LLMService.modelDescription) wechseln (\(LLMService.approxSize))", style: .default) { [weak self] _ in
-                    self?.llm.deleteModel()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self?.llm.startDownload(fresh: true) }
-                })
-            }
-            a.addAction(UIAlertAction(title: "Modell löschen", style: .destructive) { [weak self] _ in self?.llm.deleteModel() })
+            let cov = SemanticMemory.shared.coverage
+            let a = UIAlertController(title: "Bedeutungs-Modell", message: "Installiert. \(cov.have)/\(cov.total) Sätze verstanden.", preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Modell löschen", style: .destructive) { [weak self] _ in self?.meaning.deleteModel() })
             a.addAction(UIAlertAction(title: "OK", style: .cancel, handler: nil))
             present(a, animated: true, completion: nil)
         }
     }
 
     private func importModel() {
-        guard LlamaEngine.isAvailable else {
-            simpleAlert("Nicht verfügbar", "Dieser Build enthält kein Sprachmodell.")
+        guard MeaningModel.isAvailable else {
+            simpleAlert("Nicht verfügbar", "Dieser Build enthält kein Bedeutungs-Modell.")
             return
         }
-        let picker = UIDocumentPickerViewController(documentTypes: ["de.realai.gguf", "de.realai.ple", "public.data"], in: .import)
+        let picker = UIDocumentPickerViewController(documentTypes: ["de.realai.gguf", "public.data"], in: .import)
         picker.delegate = self
-        picker.allowsMultipleSelection = true
         present(picker, animated: true, completion: nil)
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        // the model first, then its side file
-        for url in urls.sorted(by: { $0.pathExtension.lowercased() == "gguf" && $1.pathExtension.lowercased() != "gguf" }) {
-            llm.importModel(from: url)
-        }
+        if let url = urls.first { meaning.importModel(from: url) }
     }
 
     private func shareModel(from cell: UIView?) {
-        guard let url = llm.modelURL else {
+        guard !meaning.shareURLs.isEmpty else {
             simpleAlert("Kein Modell", "Lade oder importiere zuerst das Modell.")
             return
         }
-        _ = url
-        let sheet = UIActivityViewController(activityItems: llm.shareURLs, applicationActivities: nil)
+        let sheet = UIActivityViewController(activityItems: meaning.shareURLs, applicationActivities: nil)
         sheet.popoverPresentationController?.sourceView = cell ?? view
         sheet.popoverPresentationController?.sourceRect = (cell ?? view).bounds
         present(sheet, animated: true, completion: nil)
-    }
-
-    private func editName() {
-        let a = UIAlertController(title: "Name", message: "Wie soll die KI heißen?", preferredStyle: .alert)
-        a.addTextField { f in
-            f.text = Persona.name
-            f.keyboardAppearance = .dark
-            f.clearButtonMode = .whileEditing
-        }
-        a.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
-        a.addAction(UIAlertAction(title: "Sichern", style: .default) { [weak self, weak a] _ in
-            let n = (a?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            Settings.personaName = n.isEmpty ? "k-AI" : n
-            LLMService.shared.resetConversation()
-            self?.tableView.reloadData()
-        })
-        present(a, animated: true, completion: nil)
     }
 
     private func pickTypingSpeed() {
@@ -317,20 +285,20 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     }
 
     private func confirmClear(_ row: Int) {
-        let titles = ["Gedächtnis löschen?", "Erinnerungen über dich löschen?", "Lerngedächtnis löschen?", "Chatverlauf löschen?"]
+        let titles = ["Gedächtnis löschen?", "Erinnerungen über dich löschen?", "Gedanken und Erfahrungen löschen?", "Chatverlauf löschen?"]
         let messages = ["Alle gespeicherten Sätze, Bilder und Gelerntes gehen verloren.",
                         "Alles, was sich die KI über dich gemerkt hat, wird gelöscht.",
-                        "Alle bewerteten Antworten von \(Persona.name) werden vergessen – sie fängt beim Lernen von vorn an.",
+                        "Alles, was die KI aus deinem Feedback gelernt hat, und ihre Gedankengänge werden gelöscht. Die Sätze bleiben.",
                         "Gedächtnis und Erinnerungen bleiben erhalten."]
         let alert = UIAlertController(title: titles[row], message: messages[row], preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Löschen", style: .destructive) { _ in
             switch row {
-            case 0: SentenceStore.shared.removeAll()
+            case 0:
+                SentenceStore.shared.removeAll()
+                SemanticMemory.shared.removeAll()
             case 1: UserFacts.shared.removeAll()
-            case 2: ExperienceStore.shared.removeAll()
-            default:
-                ChatLog.shared.clear()
-                LLMService.shared.resetConversation()
+            case 2: SemanticMemory.shared.removeAll()
+            default: ChatLog.shared.clear()
             }
         })
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
