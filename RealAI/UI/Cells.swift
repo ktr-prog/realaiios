@@ -281,6 +281,12 @@ final class BubbleCell: UITableViewCell {
 final class TypingCell: UITableViewCell {
     static let reuseID = "TypingCell"
 
+    private let status = UILabel()
+
+    func setStatus(_ text: String?) {
+        status.text = text
+    }
+
     private let dots: [UIView] = (0..<3).map { _ in UIView() }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -294,6 +300,11 @@ final class TypingCell: UITableViewCell {
         bubble.backgroundColor = Theme.aiBubble
         bubble.layer.cornerRadius = 18
         contentView.addSubview(bubble)
+
+        status.translatesAutoresizingMaskIntoConstraints = false
+        status.font = UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        status.textColor = Theme.secondary
+        contentView.addSubview(status)
 
         let stack = UIStackView()
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -315,6 +326,9 @@ final class TypingCell: UITableViewCell {
             bubble.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
             bubble.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
             bubble.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
+            status.leadingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: 10),
+            status.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -12),
+            status.centerYAnchor.constraint(equalTo: bubble.centerYAnchor),
             stack.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 15),
             stack.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -15),
             stack.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 16),

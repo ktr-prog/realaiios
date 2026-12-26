@@ -4,6 +4,8 @@ import UIKit
 final class LLMService: NSObject, URLSessionDownloadDelegate {
     static let shared = LLMService()
     static let didChange = Notification.Name("LLMServiceDidChange")
+    /// object: status text for the typing bubble (nil = clear)
+    static let progress = Notification.Name("LLMServiceProgress")
 
     static let displayName = "k-AI"
     static let fileName = "k-AI.gguf"
@@ -281,6 +283,7 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
         busy = true
         queue.async { [weak self] in
             guard let self = self else { return }
+            DispatchQueue.main.async { NotificationCenter.default.post(name: LLMService.progress, object: "wärmt auf …") }
             do {
                 try self.loadEngineIfNeeded(url)
                 if let e = self.engine, e.cached.isEmpty {
@@ -290,7 +293,10 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
             } catch {
                 // the real reply will report problems
             }
-            DispatchQueue.main.async { self.busy = false }
+            DispatchQueue.main.async {
+                self.busy = false
+                NotificationCenter.default.post(name: LLMService.progress, object: nil)
+            }
         }
     }
 
@@ -369,13 +375,25 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
         let limit = maxTokens
         busy = true
         generating = true
+        let started = Date()
+        var lastPost = Date.distantPast
+        func post(_ text: String) {
+            let now = Date()
+            guard now.timeIntervalSince(lastPost) > 0.5 else { return }
+            lastPost = now
+            let line = "\(text) · \(Int(now.timeIntervalSince(started))) s"
+            DispatchQueue.main.async { NotificationCenter.default.post(name: LLMService.progress, object: line) }
+        }
         queue.async { [weak self] in
             guard let self = self else { return }
             llamaAbortRequested = false
+            if self.engine == nil { post("lädt Modell") }
             let result: Result<[String], Error>
             do {
                 try self.loadEngineIfNeeded(url)
                 guard let engine = self.engine else { throw AppError("Modell nicht geladen.") }
+                engine.onProgress = { post($0) }
+                defer { engine.onProgress = nil }
                 var raw: String
                 do {
                     raw = try engine.generate(prompt: engine.format(turns), maxTokens: limit)
@@ -394,6 +412,7 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
             DispatchQueue.main.async {
                 self.busy = false
                 self.generating = false
+                NotificationCenter.default.post(name: LLMService.progress, object: nil)
                 completion(result)
             }
         }

@@ -18,6 +18,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private var inputBottom: NSLayoutConstraint!
 
     private var typingVisible = false
+    private var modelStatus: String?
     private var replyToken = 0
 
     // MARK: Lifecycle
@@ -45,6 +46,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         setUpTable()
         setUpInputBar()
 
+        NotificationCenter.default.addObserver(self, selector: #selector(modelProgress(_:)),
+                                               name: LLMService.progress, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(refreshDates),
                                                name: UIApplication.willEnterForegroundNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)),
@@ -185,6 +188,13 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         ])
     }
 
+    @objc private func modelProgress(_ note: Notification) {
+        modelStatus = note.object as? String
+        guard typingVisible else { return }
+        let ip = IndexPath(row: log.messages.count, section: 0)
+        (tableView.cellForRow(at: ip) as? TypingCell)?.setStatus(modelStatus)
+    }
+
     @objc private func refreshDates() {
         tableView.reloadData()
     }
@@ -232,7 +242,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         if indexPath.row >= log.messages.count {
-            return tableView.dequeueReusableCell(withIdentifier: TypingCell.reuseID, for: indexPath)
+            let cell = tableView.dequeueReusableCell(withIdentifier: TypingCell.reuseID, for: indexPath) as! TypingCell
+            cell.setStatus(modelStatus)
+            return cell
         }
         let m = log.messages[indexPath.row]
         if m.kind == .note {

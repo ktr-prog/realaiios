@@ -80,6 +80,8 @@ final class LlamaEngine {
     private var sampler: UnsafeMutablePointer<llama_sampler>?
     /// Tokens currently in the KV cache (the next turn reuses the unchanged beginning).
     private(set) var cached: [llama_token] = []
+    /// Live status ("liest 128/400", "schreibt 12"), called on the model queue.
+    var onProgress: ((String) -> Void)?
 
     init(path: String, contextSize: Int32 = 1536) throws {
         self.contextSize = contextSize
@@ -129,11 +131,11 @@ final class LlamaEngine {
     private static func makeContext(_ m: OpaquePointer, n: Int32, compact: Bool) -> OpaquePointer? {
         var cp = llama_context_default_params()
         cp.n_ctx = UInt32(n)
-        cp.n_batch = 128          // small compute buffers
-        cp.n_ubatch = 128
+        cp.n_batch = 64           // small compute buffers, visible progress
+        cp.n_ubatch = 64
         cp.n_seq_max = 1
         cp.n_threads = 2          // A11: the two fast cores; the slow ones only add waiting
-        cp.n_threads_batch = 2
+        cp.n_threads_batch = 4    // reading the prompt is compute-bound: the slow cores help a little
         cp.no_perf = true
         cp.swa_full = false       // small sliding-window cache
         cp.abort_callback = { _ in return llamaAbortRequested }
@@ -241,7 +243,8 @@ final class LlamaEngine {
         }
         var i = common
         while i < target {
-            let n = min(128, target - i)
+            onProgress?("liest \(i - common)/\(target - common)")
+            let n = min(64, target - i)
             var chunk = Array(tokens[i..<(i + n)])
             let rc = chunk.withUnsafeMutableBufferPointer { buf in
                 llama_decode(ctx, llama_batch_get_one(buf.baseAddress, Int32(n)))
@@ -288,6 +291,7 @@ final class LlamaEngine {
             if rc == 2 { throw LLMError.aborted }
             if rc != 0 { break }
             cached.append(next)
+            onProgress?("schreibt · \(cached.count - tokens.count + 1) Tokens")
             let token = llama_sampler_sample(sampler, ctx, -1)
             if llama_vocab_is_eog(vocab, token) { break }
             let bytes = piece(token)
