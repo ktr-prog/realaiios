@@ -117,7 +117,7 @@ final class MeaningModel {
     }
 }
 
-/// Writing model (LFM2-350M-Extract): reads your message and writes short notes as JSON
+/// Writing model (LFM2.5-1.2B-Instruct): reads your message and writes short notes as JSON
 /// (mood, what you mean, memories). Greedy decoding, CPU only. Use it from one queue.
 final class WriterModel {
     static let isAvailable = true
@@ -154,6 +154,8 @@ final class WriterModel {
         ctx = c
         vocab = llama_model_get_vocab(m)
         let chain = llama_sampler_chain_init(llama_sampler_chain_default_params())
+        // Liquid's advice: almost greedy with a light repetition penalty
+        llama_sampler_chain_add(chain, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.05, 0, 0))
         llama_sampler_chain_add(chain, llama_sampler_init_greedy())
         sampler = chain
     }

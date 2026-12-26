@@ -19,6 +19,7 @@ final class MemoryWriter {
         var raw: String
         var seconds: Double
         var error: String?
+        var rejected: [String] = []
     }
 
     private static let weekday: DateFormatter = {
@@ -37,47 +38,94 @@ final class MemoryWriter {
 
     /// Never changes, so the model computes it only once.
     static let fixedPrompt = """
-    Identify and extract information matching the following schema.
-    Return data as a JSON object. Missing data should be omitted.
-    The text is a chat message in German from the user to their AI friend. Write all values in German.
+    Du bist das Gedächtnis einer Chat-App. Du liest eine Nachricht des Users und schreibst kurze Notizen über ihn – in deinen eigenen Worten, nie abgeschrieben.
+    Antworte nur mit JSON in dieser Form:
+    {"stimmung": "…", "anliegen": "…", "erinnerungen": [{"kategorie": "…", "text": "…", "datum": "JJJJ-MM-TT"}]}
 
-    Schema:
-    - stimmung: the user's mood right now in 1-3 German words, read from the words and the emojis (e.g. "traurig", "gestresst", "gut gelaunt", "verliebt")
-    - anliegen: what the user means or wants, one short German sentence starting with "User"
-    - erinnerungen: list of things worth remembering long-term about the user. Each item:
-      - kategorie: one of "Gefühle", "Erlebnisse", "Termine", "Grenzen", "Vorlieben", "Personen", "Über mich"
-      - text: short German summary in third person starting with "User", e.g. "User hatte einen schlechten Tag", "User war mit seinen Eltern in den Pilzen", "User hat Angst vor der OP am 23.11.2026", "User möchte nicht beleidigt werden"
-      - datum: YYYY-MM-DD if it is about a specific day (work out "heute", "morgen", "gestern" and weekdays from today's date)
-      - uhrzeit: HH:MM if a time is mentioned
+    Regeln:
+    - stimmung: wie sich der User gerade fühlt, 1 bis 3 Wörter. Achte auch auf Emojis.
+    - anliegen: ein kurzer Satz, was der User meint oder will. Er beginnt mit "User".
+    - erinnerungen: nur Dinge über den User, die man sich lange merken sollte: Gefühle und Ängste, Erlebnisse, Termine, Grenzen und Wünsche, Vorlieben und Abneigungen, Personen und Tiere in seinem Leben, Fakten über ihn.
+    - Jede Erinnerung ist eine kurze Zusammenfassung in der dritten Person und beginnt mit "User". Kein "ich", "mir", "mein".
+    - kategorie ist genau eins von: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen, Über mich
+    - datum nur, wenn es um einen bestimmten Tag geht. Rechne "heute", "morgen", "übermorgen" und Wochentage mit dem heutigen Datum aus.
+    - Erfinde nichts. Schreib nur auf, was wirklich in der Nachricht steht.
+    - Begrüßungen, Smalltalk und reine Fragen sind keine Erinnerungen. Dann ist "erinnerungen": [].
 
-    Greetings, small talk, plain questions and things the AI said are not memories.
+    Beispiel:
+    Nachricht: "boah mein chef hat mich vor allen angeschrien 😡"
+    {"stimmung": "wütend", "anliegen": "User ärgert sich über seinen Chef.", "erinnerungen": [{"kategorie": "Erlebnisse", "text": "User wurde von seinem Chef vor allen angeschrien"}]}
     """
 
     /// The part that changes: today's date and your corrections.
     func dynamicPrompt(now: Date) -> String {
-        var s = "Today is \(MemoryWriter.weekday.string(from: now))."
-        let known = UserFacts.shared.recent(6).map { "- " + $0.value }
-        if !known.isEmpty { s += "\nAlready remembered (do not repeat):\n" + known.joined(separator: "\n") }
+        var s = "Heute ist \(MemoryWriter.weekday.string(from: now))."
         let rejected = UserFacts.shared.rejected.map { "- " + $0 }
-        if !rejected.isEmpty { s += "\nThe user deleted these notes, do not write notes like them:\n" + rejected.joined(separator: "\n") }
+        if !rejected.isEmpty { s += "\nDiese Notizen hat der User gelöscht, schreib keine solchen:\n" + rejected.joined(separator: "\n") }
         let taught = UserFacts.shared.taught.map { "- " + $0 }
-        if !taught.isEmpty { s += "\nGood notes the user wrote himself:\n" + taught.joined(separator: "\n") }
+        if !taught.isEmpty { s += "\nSo hat der User selbst gute Notizen geschrieben:\n" + taught.joined(separator: "\n") }
         return s
     }
 
-    /// Runs the writing model on your message. `completion` on the main thread.
-    func analyze(message: String, aiBefore: String?, now: Date, completion: @escaping (Analysis) -> Void) {
-        var user = ""
-        if let a = aiBefore, !a.isEmpty { user += "(Die KI hatte vorher gesagt: „\(a.prefix(160))“)\n\n" }
-        user += message
+    /// Runs the writing model on your message (only your text, never the AI's). `completion` on the main thread.
+    func analyze(message: String, now: Date, completion: @escaping (Analysis) -> Void) {
+        let user = "Nachricht: \"\(message.replacingOccurrences(of: "\"", with: "'"))\""
         WriterService.shared.generate(fixedSystem: MemoryWriter.fixedPrompt, system: dynamicPrompt(now: now),
                                       user: user, maxTokens: 200) { text, error, seconds in
             var a = MemoryWriter.parse(text ?? "", now: now)
             a.seconds = seconds
             if let e = error { a.error = e }
             else if text == nil || a.raw.isEmpty { a.error = "leere Ausgabe" }
+            a.rejected = MemoryWriter.check(&a.notes, message: message)
             completion(a)
         }
+    }
+
+    private static let firstPerson: Set<String> = ["ich", "mir", "mich", "mein", "meine", "meinen", "meinem", "meiner", "meins", "wir", "uns", "unser"]
+    private static let filler: Set<String> = ["user", "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer",
+                                              "und", "oder", "aber", "mit", "von", "vor", "nach", "bei", "auf", "für", "fuer", "über", "ueber",
+                                              "uber", "fur", "hat", "hatte", "ist", "war", "wird", "sich", "seine", "seinen", "seinem", "seiner", "sein",
+                                              "ihm", "ihn", "nicht", "sehr", "auch", "noch", "heute", "gerade"]
+
+    /// Word stems of the example in the instructions (to catch notes copied from it).
+    private static let promptStems: Set<String> = {
+        let example = fixedPrompt.components(separatedBy: "Beispiel:").last ?? ""
+        return Set(words(example).filter { $0.count >= 3 && !filler.contains($0) }.map { String($0.prefix(4)) })
+            .subtracting(["stim", "anli", "erin", "kate", "text", "nach", "erle"])
+    }()
+
+    private static func words(_ text: String) -> [String] {
+        return TextTools.folded(text).components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
+    }
+
+    /// Throws out notes that were copied from your message or made up (e.g. taken from the instructions).
+    /// Returns the reasons for the thought.
+    static func check(_ notes: inout [Note], message: String) -> [String] {
+        var out: [String] = []
+        let msgWords = words(message)
+        let msgStems = Set(msgWords.filter { $0.count >= 3 }.map { String($0.prefix(4)) })
+        notes = notes.filter { n in
+            let w = words(n.text)
+            guard w.first == "user" else {
+                out.append("▫️ verworfen (nicht in eigenen Worten): \(n.text)")
+                return false
+            }
+            if w.contains(where: { firstPerson.contains($0) }) {
+                out.append("▫️ verworfen (abgeschrieben): \(n.text)")
+                return false
+            }
+            let content = w.filter { $0.count >= 3 && !filler.contains($0) }
+            let stems = content.map { String($0.prefix(4)) }
+            let grounded = stems.filter { msgStems.contains($0) }.count
+            // words that come from the instructions (e.g. the example) and not from your message
+            let leaked = stems.filter { !msgStems.contains($0) && promptStems.contains($0) }.count
+            if leaked >= 2 || (content.count >= 3 && grounded == 0) {
+                out.append("▫️ verworfen (steht so nicht in deiner Nachricht): \(n.text)")
+                return false
+            }
+            return true
+        }
+        return out
     }
 
     /// Closes brackets and strings of a JSON text that was cut off.
@@ -99,7 +147,7 @@ final class MemoryWriter {
     }
 
     static func parse(_ raw: String, now: Date) -> Analysis {
-        var a = Analysis(mood: nil, intent: nil, notes: [], raw: raw.trimmingCharacters(in: .whitespacesAndNewlines), seconds: 0, error: nil)
+        var a = Analysis(mood: nil, intent: nil, notes: [], raw: raw.trimmingCharacters(in: .whitespacesAndNewlines), seconds: 0, error: nil, rejected: [])
         guard let open = raw.firstIndex(of: "{") else {
             if !a.raw.isEmpty { a.error = "Antwort war kein JSON" }
             return a
@@ -128,8 +176,7 @@ final class MemoryWriter {
         else if let one = root["erinnerungen"] as? [String: Any] { items = [one] }
         else if let texts = root["erinnerungen"] as? [String] { items = texts.map { ["text": $0] } }
         for item in items {
-            guard var text = str(item["text"]), text.count >= 6 else { continue }
-            if !text.lowercased().hasPrefix("user") { text = "User: " + text }
+            guard let text = str(item["text"]), text.count >= 6 else { continue }
             var date: Date?
             var hasTime = false
             if let d = str(item["datum"]), let parsed = isoDay.date(from: String(d.prefix(10))) { date = parsed }
@@ -149,12 +196,13 @@ final class MemoryWriter {
     /// Stores the notes (merging similar ones by meaning). Returns lines for the thought, on the main thread.
     func store(_ a: Analysis, source: String, completion: @escaping ([String], [String]) -> Void) {
         guard !a.notes.isEmpty else {
-            completion([], [])
+            completion(a.rejected, [])
             return
         }
         let finish = { (vectors: [[Float]?]) in
             var lines: [String] = []
             var saved: [String] = []
+            defer { completion(lines + a.rejected, saved) }
             for (i, n) in a.notes.enumerated() {
                 let v = i < vectors.count ? vectors[i] : nil
                 let icon = UserFacts.icons[n.category] ?? "•"
@@ -172,7 +220,6 @@ final class MemoryWriter {
                     lines.append("▫️ \(n.text) – wusste ich schon")
                 }
             }
-            completion(lines, saved)
         }
         if MeaningService.shared.isReady {
             MeaningService.shared.embed(a.notes.map { $0.text }, completion: finish)

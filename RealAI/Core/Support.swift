@@ -52,13 +52,13 @@ enum Settings {
 
     /// "system" (iOS voice) or "supertonic"
     static var voiceEngine: String {
-        get { return defaults.string(forKey: "voiceEngine") ?? "system" }
+        get { return "supertonic" }
         set { defaults.set(newValue, forKey: "voiceEngine") }
     }
 
     /// Supertonic voice style (F1…F5, M1…M5).
     static var voiceID: String {
-        get { return defaults.string(forKey: "voiceID") ?? "F1" }
+        get { return "M3" }
         set { defaults.set(newValue, forKey: "voiceID") }
     }
 

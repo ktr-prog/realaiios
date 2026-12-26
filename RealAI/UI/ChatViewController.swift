@@ -595,8 +595,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
         // the writing model reads along in the background; the reply does not wait for it
         let text = context.compactMap { store.sentence($0)?.text }.joined(separator: "\n")
-        let aiBefore = answered.flatMap { store.sentence($0)?.text }
-        MemoryWriter.shared.analyze(message: text.isEmpty ? query : text, aiBefore: aiBefore, now: Date()) { [weak self] a in
+        MemoryWriter.shared.analyze(message: text.isEmpty ? query : text, now: Date()) { [weak self] a in
             turn.analysis = a
             MemoryWriter.shared.store(a, source: text.isEmpty ? query : text) { lines, saved in
                 turn.lines = lines

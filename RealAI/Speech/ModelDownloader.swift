@@ -24,10 +24,8 @@ enum SupertonicFiles {
     ]
 
     /// (id, display name) of the fixed preset voices.
-    static let voices: [(id: String, name: String)] = [
-        ("F1", "Weiblich 1"), ("F2", "Weiblich 2"), ("F3", "Weiblich 3"), ("F4", "Weiblich 4"), ("F5", "Weiblich 5"),
-        ("M1", "Männlich 1"), ("M2", "Männlich 2"), ("M3", "Männlich 3"), ("M4", "Männlich 4"), ("M5", "Männlich 5")
-    ]
+    /// Only one voice: Männlich 3. (All voices share the same model; a voice is just a small style file.)
+    static let voices: [(id: String, name: String)] = [("M3", "Männlich 3")]
 
     static func voiceFile(_ id: String) -> String {
         return "voice_styles/\(id).json"
@@ -37,7 +35,24 @@ enum SupertonicFiles {
         return voices.first { $0.id == id }?.name ?? id
     }
 
-    static let directory: URL = Paths.support.appendingPathComponent("Supertonic3", isDirectory: true)
+    /// In Documents, so it shows up in the Files app under "Real AI › Supertonic3".
+    static let directory: URL = {
+        let dir = Paths.documents.appendingPathComponent("Supertonic3", isDirectory: true)
+        let old = Paths.support.appendingPathComponent("Supertonic3", isDirectory: true)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: old.path), !fm.fileExists(atPath: dir.path) { try? fm.moveItem(at: old, to: dir) }
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: nil)
+        // only the M3 style is kept
+        let styles = dir.appendingPathComponent("voice_styles", isDirectory: true)
+        for f in (try? fm.contentsOfDirectory(atPath: styles.path)) ?? [] where f != "M3.json" {
+            try? fm.removeItem(at: styles.appendingPathComponent(f))
+        }
+        var u = dir
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? u.setResourceValues(values)
+        return dir
+    }()
 
     static func localURL(_ relative: String) -> URL {
         return directory.appendingPathComponent(relative)

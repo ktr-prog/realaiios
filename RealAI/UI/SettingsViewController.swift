@@ -63,7 +63,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     private var supertonicStatusText: String {
         switch speech.status {
         case .notInBuild: return "Nicht im Build"
-        case .notInstalled: return "Laden (ca. 100–400 MB)"
+        case .notInstalled: return "Laden"
         case .downloading(let p): return "Lädt … \(Int(p * 100)) %"
         case .ready: return "Bereit"
         case .failed: return "Fehler – tippen"
@@ -101,7 +101,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         switch Section(rawValue: section)! {
         case .model: return 4
         case .writer: return 3
-        case .voice: return speech.useSupertonic ? 5 : 3
+        case .voice: return 3
         case .chat: return 1
         case .data: return 4
         case .info: return 1
@@ -139,12 +139,9 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                    "was du meinst und was es sich merken sollte – kurz in eigenen Worten, sortiert nach Gefühlen, Erlebnissen, Terminen, Grenzen, Vorlieben und Personen. " +
                    "Ohne dieses Modell merkt sich Real AI nichts. Datei „\(WriterService.fileName)“ in der Dateien-App."
         case .voice:
-            if speech.useSupertonic {
-                if case .failed(let e) = speech.status { return e }
-                return "Supertonic 3 läuft komplett auf dem Gerät (Open-RAIL-M-Lizenz). Die Sprache ist maschinell erzeugt. " +
-                       "Klappt Supertonic nicht, wird nicht heimlich auf die iOS-Stimme gewechselt – du bekommst eine Meldung."
-            }
-            return "Deutsche iOS-Systemstimme. Weitere Stimmen: iOS-Einstellungen › Bedienungshilfen › Gesprochene Inhalte."
+            if case .failed(let e) = speech.status { return e }
+            return "Stimme: Supertonic 3, Männlich 3. Läuft komplett auf dem Gerät (Open-RAIL-M-Lizenz), die Sprache ist maschinell erzeugt. " +
+                   "Die Dateien liegen in der Dateien-App unter „Real AI › Supertonic3“. Ohne sie liest Real AI nicht vor.\n"
         default:
             return nil
         }
@@ -196,7 +193,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 cell.textLabel?.textColor = Theme.accent
             }
         case .voice:
-            let rows = speech.useSupertonic ? ["switch", "engine", "speaker", "model", "test"] : ["switch", "engine", "test"]
+            let rows = ["switch", "model", "test"]
             switch rows[indexPath.row] {
             case "switch":
                 cell.textLabel?.text = "Antworten vorlesen"
@@ -214,7 +211,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 cell.detailTextLabel?.text = SupertonicFiles.voiceName(Settings.voiceID)
                 cell.accessoryType = .disclosureIndicator
             case "model":
-                cell.textLabel?.text = "Supertonic-Modell"
+                cell.textLabel?.text = "Supertonic-Stimme (M3)"
                 cell.detailTextLabel?.text = supertonicStatusText
                 cell.accessoryType = .disclosureIndicator
             default:
@@ -235,7 +232,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             cell.textLabel?.text =
                 "Real AI antwortet nur mit Sätzen und Bildern, die du ihr gegeben hast, und lernt aus deinem Feedback. " +
                 "Alles bleibt auf diesem Gerät (Ordner „Real AI“ in der Dateien-App).\n\n" +
-                "Bedeutungs-Modell: multilingual-e5-small (MIT-Lizenz). Schreib-Modell: LFM2-350M-Extract von Liquid AI (LFM Open License v1.0). Beide laufen über llama.cpp. Stimme optional: Supertonic 3 von Supertone (Open-RAIL-M). " +
+                "Bedeutungs-Modell: multilingual-e5-small (MIT-Lizenz). Schreib-Modell: LFM2.5-1.2B-Instruct von Liquid AI (LFM Open License v1.0). Beide laufen über llama.cpp. Stimme optional: Supertonic 3 von Supertone (Open-RAIL-M). " +
                 "Idee und ursprüngliche Logik: „Real AI (text)“ von Oblivionburn."
             cell.selectionStyle = .none
         }
@@ -269,7 +266,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             default: importModel()
             }
         case .voice:
-            let rows = speech.useSupertonic ? ["switch", "engine", "speaker", "model", "test"] : ["switch", "engine", "test"]
+            let rows = ["switch", "model", "test"]
             switch rows[indexPath.row] {
             case "engine": pickEngine()
             case "speaker": pickSpeaker()
@@ -349,12 +346,13 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             let text = ask?.textFields?.first?.text ?? ""
             let wait = UIAlertController(title: "Schreib-Modell liest …", message: nil, preferredStyle: .alert)
             self.present(wait, animated: true, completion: nil)
-            MemoryWriter.shared.analyze(message: text, aiBefore: nil, now: Date()) { [weak self] a in
+            MemoryWriter.shared.analyze(message: text, now: Date()) { [weak self] a in
                 var msg = String(format: "%.1f Sekunden\n\n", a.seconds)
                 if let e = a.error { msg += "⚠️ \(e)\n\n" }
                 if let m = a.mood { msg += "Stimmung: \(m)\n" }
                 if let i = a.intent { msg += "Anliegen: \(i)\n" }
                 for n in a.notes { msg += "\(UserFacts.icons[n.category] ?? "•") \(n.category): \(n.text)\n" }
+                for r in a.rejected { msg += r + "\n" }
                 msg += "\nRohausgabe:\n" + (a.raw.isEmpty ? "(leer)" : a.raw)
                 wait.dismiss(animated: true) {
                     let r = UIAlertController(title: "Ergebnis", message: msg, preferredStyle: .alert)

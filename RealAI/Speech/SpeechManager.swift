@@ -36,7 +36,8 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
                                                name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
     }
 
-    var useSupertonic: Bool { return Settings.voiceEngine == "supertonic" }
+    /// Only Supertonic (voice M3) – no iOS voice.
+    var useSupertonic: Bool { return true }
 
     var isSpeaking: Bool { return synthesizer.isSpeaking || (player?.isPlaying ?? false) }
 
@@ -149,7 +150,7 @@ final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerD
         stop()
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
-        if useSupertonic { speakSupertonic(clean) } else { speakSystem(clean) }
+        speakSupertonic(clean)
     }
 
     private func speakSupertonic(_ text: String) {

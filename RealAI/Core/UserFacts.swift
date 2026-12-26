@@ -31,8 +31,8 @@ final class UserFacts {
     private(set) var rejected: [String] = []
     private(set) var taught: [String] = []
 
-    private let fileURL = Paths.documents.appendingPathComponent("erinnerungen.json")
-    private let correctionsURL = Paths.documents.appendingPathComponent("erinnerungen-korrekturen.json")
+    private let fileURL = Paths.documents.appendingPathComponent("erinnerungen-v2.json")
+    private let correctionsURL = Paths.documents.appendingPathComponent("erinnerungen-korrekturen-v2.json")
 
     private struct Corrections: Codable {
         var rejected: [String]
@@ -40,6 +40,10 @@ final class UserFacts {
     }
 
     private init() {
+        // notes of the first writing model (it copied sentences) are dropped
+        for old in ["erinnerungen.json", "erinnerungen-korrekturen.json"] {
+            try? FileManager.default.removeItem(at: Paths.documents.appendingPathComponent(old))
+        }
         if let d = try? Data(contentsOf: fileURL), let f = try? JSONDecoder().decode([Fact].self, from: d) { facts = f }
         if let d = try? Data(contentsOf: correctionsURL), let c = try? JSONDecoder().decode(Corrections.self, from: d) {
             rejected = c.rejected
