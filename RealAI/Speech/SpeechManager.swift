@@ -2,13 +2,30 @@ import UIKit
 import AVFoundation
 
 /// Reads AI replies aloud with the built-in German iOS voice (de-DE).
-final class SpeechManager: NSObject {
+final class SpeechManager: NSObject, AVSpeechSynthesizerDelegate {
     static let shared = SpeechManager()
+    static let started = Notification.Name("SpeechStarted")
+    static let finished = Notification.Name("SpeechFinished")
 
     private let synthesizer = AVSpeechSynthesizer()
 
     private override init() {
         super.init()
+        synthesizer.delegate = self
+    }
+
+    var isSpeaking: Bool { return synthesizer.isSpeaking }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        NotificationCenter.default.post(name: SpeechManager.started, object: nil)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        NotificationCenter.default.post(name: SpeechManager.finished, object: nil)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        NotificationCenter.default.post(name: SpeechManager.finished, object: nil)
     }
 
     func stop() {

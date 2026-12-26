@@ -14,7 +14,7 @@ enum Reaction: String, CaseIterable {
 
 // MARK: - Time context
 
-/// Turns a date into learnable keys: part of day, season, calendar day, weekday/weekend.
+/// Turns a date into learnable keys: part of day, season, calendar day, weekday/weekend and holiday.
 enum TimeContext {
     static func keys(_ d: Date) -> [String] {
         let cal = Calendar.current
@@ -25,25 +25,99 @@ enum TimeContext {
         let part = hour < 5 ? 0 : hour < 11 ? 1 : hour < 17 ? 2 : 3   // Nacht, Morgen, Mittag, Abend
         let season = (month % 12) / 3                                  // Winter, Frühling, Sommer, Herbst
         let weekend = (weekday == 1 || weekday == 7) ? 1 : 0
-        return ["h\(part)", "s\(season)", String(format: "d%02d-%02d", month, day), "w\(weekend)"]
+        var keys = ["h\(part)", "s\(season)", String(format: "d%02d-%02d", month, day), "w\(weekend)"]
+        if let h = holiday(d) { keys.append("f" + h) }
+        return keys
+    }
+
+    /// German holidays and special days (the same key every year, e.g. all three Christmas days).
+    static func holiday(_ d: Date) -> String? {
+        let cal = Calendar.current
+        let m = cal.component(.month, from: d), day = cal.component(.day, from: d), y = cal.component(.year, from: d)
+        switch (m, day) {
+        case (1, 1): return "Neujahr"
+        case (2, 14): return "Valentinstag"
+        case (5, 1): return "Tag der Arbeit"
+        case (10, 3): return "Tag der Deutschen Einheit"
+        case (10, 31): return "Halloween"
+        case (12, 24), (12, 25), (12, 26): return "Weihnachten"
+        case (12, 31): return "Silvester"
+        default: break
+        }
+        // Easter (Gauss/Meeus) and the days that depend on it
+        let a = y % 19, b = y / 100, c = y % 100, dd = b / 4, e = b % 4, f = (b + 8) / 25, g = (b - f + 1) / 3
+        let h = (19 * a + b - dd - g + 15) % 30, i = c / 4, k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7
+        let mm = (a + 11 * h + 22 * l) / 451
+        let month = (h + l - 7 * mm + 114) / 31, dayOfMonth = (h + l - 7 * mm + 114) % 31 + 1
+        guard let easter = cal.date(from: DateComponents(year: y, month: month, day: dayOfMonth)) else { return nil }
+        let offset = cal.dateComponents([.day], from: easter, to: cal.startOfDay(for: d)).day ?? 999
+        switch offset {
+        case -2: return "Karfreitag"
+        case 0, 1: return "Ostern"
+        case 39: return "Christi Himmelfahrt"
+        case 49, 50: return "Pfingsten"
+        default: return nil
+        }
+    }
+
+    static func label(_ key: String) -> String {
+        switch key {
+        case "h0": return "nachts"
+        case "h1": return "morgens"
+        case "h2": return "mittags"
+        case "h3": return "abends"
+        case "s0": return "im Winter"
+        case "s1": return "im Frühling"
+        case "s2": return "im Sommer"
+        case "s3": return "im Herbst"
+        case "w0": return "unter der Woche"
+        case "w1": return "am Wochenende"
+        default:
+            if key.hasPrefix("f") { return "an " + String(key.dropFirst()) }
+            if key.hasPrefix("d"), key.count == 6 {
+                let p = key.dropFirst().split(separator: "-")
+                if p.count == 2, let mo = Int(p[0]), let da = Int(p[1]) { return "am \(da).\(mo)." }
+            }
+            return key
+        }
+    }
+
+    /// "Samstag 26.12. 17:41 · abends · im Winter · am Wochenende · an Weihnachten"
+    static func describe(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "EEEE d.M. HH:mm"
+        let parts = keys(d).filter { !$0.hasPrefix("d") }.map { label($0) }
+        return ([f.string(from: d)] + parts).joined(separator: " · ")
+    }
+
+    private static func groupSize(_ prefix: String) -> Double {
+        switch prefix {
+        case "h", "s": return 4
+        case "w": return 2
+        default: return 3   // calendar days and holidays: learned for one, held back on the others
+        }
     }
 
     /// How well a sentence's learned time profile fits `now` (0 = neutral, > 0 fits, < 0 does not).
     static func fit(_ profile: [String: Double]?, now: Date) -> Double {
-        guard let p = profile, !p.isEmpty else { return 0 }
+        return explain(profile, now: now).0
+    }
+
+    /// Fit plus the strongest reason ("passt abends", "passt nicht an Weihnachten").
+    static func explain(_ profile: [String: Double]?, now: Date) -> (Double, String?) {
+        guard let p = profile, !p.isEmpty else { return (0, nil) }
         var total = 0.0
+        var strongest: (Double, String)?
         for k in keys(now) {
             let prefix = String(k.prefix(1))
-            let groupSize: Double
-            switch prefix {
-            case "h", "s": groupSize = 4
-            case "w": groupSize = 2
-            default: groupSize = 3   // calendar days: a sentence learned for one day is held back on the others
-            }
             let sum = p.filter { $0.key.hasPrefix(prefix) }.values.reduce(0, +)
-            total += (p[k] ?? 0) - sum / groupSize
+            let part = (p[k] ?? 0) - sum / groupSize(prefix)
+            total += part
+            if abs(part) >= 0.15, abs(part) > abs(strongest?.0 ?? 0) { strongest = (part, k) }
         }
-        return total
+        guard let s = strongest else { return (total, nil) }
+        return (total, (s.0 > 0 ? "passt " : "passt nicht ") + label(s.1))
     }
 }
 

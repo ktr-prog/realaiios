@@ -24,6 +24,7 @@ final class SemanticMemory {
         var evidence: Int
         var topic: Double
         var time: Double
+        var timeReason: String?
     }
 
     struct Thought: Codable {
@@ -36,6 +37,8 @@ final class SemanticMemory {
         var feedback: [String]
         var context: [Float]
         var sentenceID: String
+        var remembered: [String]?      // memories saved from this message
+        var recalled: [String]?        // memories that came to mind
     }
 
     private(set) var vectors: [String: [Float]] = [:]
@@ -156,7 +159,7 @@ final class SemanticMemory {
 
     /// Picks the best stored sentence for the situation and records why.
     func choose(message: String, messageVector q: [Float], situation c: [Float], exclude: Set<String>,
-                isQuestion: Bool, date: Date) -> (Sentence, Thought)? {
+                isQuestion: Bool, date: Date, remembered: [String] = [], recalled: [(String, [Float])] = []) -> (Sentence, Thought)? {
         let store = SentenceStore.shared
         let currentKey = TextTools.key(message)
 
@@ -183,13 +186,17 @@ final class SemanticMemory {
             }
             exp = max(-4, min(6, exp))
             // 2. topic: does it talk about the same thing?
-            let topic = max(0, min(1, (SemanticMemory.dot(q, v) - 0.75) / 0.2))
+            var topic = max(0, min(1, (SemanticMemory.dot(q, v) - 0.75) / 0.2))
+            // memories that came to mind pull related sentences a little closer
+            for (_, rv) in recalled { topic = max(topic, 0.6 * max(0, min(1, (SemanticMemory.dot(rv, v) - 0.78) / 0.2))) }
             // 3. time: morning, summer, 1 January … as learned from your feedback
-            let time = max(-3, min(3, TimeContext.fit(s.time, now: date)))
-            var score = 1.6 * exp + 0.9 * topic + 0.4 * time + 0.15 / Double(1 + s.uses)
+            let timeInfo = TimeContext.explain(s.time, now: date)
+            let time = max(-3, min(3, timeInfo.0))
+            var score = 1.6 * exp + 0.9 * topic + 0.6 * time + 0.15 / Double(1 + s.uses)
             if isQuestion { score += s.isQuestion ? -0.4 : 0.15 }
             if s.key == currentKey || exclude.contains(s.id) { score -= 1.5 }   // do not simply echo your message
-            scored.append((s, Candidate(text: s.text, score: score, experience: exp, evidence: evidence, topic: topic, time: time)))
+            scored.append((s, Candidate(text: s.text, score: score, experience: exp, evidence: evidence, topic: topic,
+                                        time: time, timeReason: timeInfo.1)))
         }
         guard !scored.isEmpty else { return nil }
         scored.sort { $0.1.score > $1.1.score }
@@ -205,7 +212,9 @@ final class SemanticMemory {
         let pick = top[chosen].0
         store.markUsed(pick.id)
         let thought = Thought(id: UUID().uuidString, date: date, input: message, understood: Array(understood),
-                              candidates: top.map { $0.1 }, chosen: chosen, feedback: [], context: c, sentenceID: pick.id)
+                              candidates: top.map { $0.1 }, chosen: chosen, feedback: [], context: c, sentenceID: pick.id,
+                              remembered: remembered.isEmpty ? nil : remembered,
+                              recalled: recalled.isEmpty ? nil : recalled.map { $0.0 })
         thoughts.append(thought)
         if thoughts.count > 300 { thoughts.removeFirst(thoughts.count - 300) }
         scheduleSave()
@@ -311,9 +320,15 @@ final class SemanticMemory {
 extension SemanticMemory.Thought {
     /// Human-readable reasoning for the "Gedanken" tab.
     var explanation: String {
-        var s = "Du: \(input)\n\n"
+        var s = "Du: \(input)\n\n🕐 Zeitpunkt: \(TimeContext.describe(date))\n\n"
         s += "🔎 Verstanden als (ähnlichste bekannte Sätze):\n"
         s += understood.isEmpty ? "– noch nichts Ähnliches bekannt\n" : understood.map { "• \($0)" }.joined(separator: "\n") + "\n"
+        if let r = remembered, !r.isEmpty {
+            s += "\n💾 Gemerkt:\n" + r.map { "• \($0)" }.joined(separator: "\n") + "\n"
+        }
+        if let r = recalled, !r.isEmpty {
+            s += "\n🧠 Erinnert sich an:\n" + r.map { "• \($0)" }.joined(separator: "\n") + "\n"
+        }
         s += "\n⚖️ Abgewogen:\n"
         for (i, c) in candidates.enumerated() {
             let mark = i == chosen ? "✅" : "▫️"
@@ -324,7 +339,11 @@ extension SemanticMemory.Thought {
                 parts.append("noch keine Erfahrung")
             }
             parts.append("Thema \(Int((c.topic * 100).rounded())) %")
-            if abs(c.time) >= 0.2 { parts.append(String(format: "Zeit %+.1f", c.time)) }
+            if let r = c.timeReason {
+                parts.append(String(format: "Zeit %+.1f (%@)", c.time, r))
+            } else {
+                parts.append("Zeit: noch nichts gelernt")
+            }
             s += "\(mark) „\(c.text)“\n    \(parts.joined(separator: " · ")) → \(String(format: "%.2f", c.score))\n"
         }
         if chosen > 0 { s += "\n🎲 Diesmal die Nummer \(chosen + 1) probiert, um Neues zu lernen.\n" }

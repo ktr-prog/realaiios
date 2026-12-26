@@ -12,6 +12,10 @@ final class UserFacts {
         /// date the fact is about ("morgen", "am 3.1.", "um 18 Uhr"), if any
         var eventDate: Date?
         var eventHasTime: Bool?
+        /// meaning vector (found by the meaning model)
+        var vector: [Float]?
+        /// why it was remembered, e.g. "wie „ich mag Pizza“, 92 %"
+        var reason: String?
     }
 
     private(set) var facts: [Fact] = []
@@ -146,6 +150,47 @@ final class UserFacts {
         guard facts.indices.contains(index) else { return }
         facts.remove(at: index)
         save()
+    }
+
+    /// Stores a sentence the meaning model recognised as a memory. Returns the fact if it is new.
+    @discardableResult
+    func addSemantic(text: String, category: String, vector: [Float], reason: String) -> Fact? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // same kind and (almost) the same meaning → update instead of a duplicate
+        if let i = facts.firstIndex(where: { $0.category == category && ($0.vector.map { SemanticMemory.dot($0, vector) } ?? 0) > 0.95 }) {
+            if TextTools.folded(facts[i].value) == TextTools.folded(value) { return nil }
+            facts.remove(at: i)
+        } else if SemanticFacts.single.contains(category), let i = facts.firstIndex(where: { $0.category == category }) {
+            facts.remove(at: i)
+        }
+        var f = Fact(category: category, value: value, date: Date())
+        f.vector = vector
+        f.reason = reason
+        if let parsed = TimeParser.parse(value, reference: Date()) {
+            f.eventDate = parsed.0
+            f.eventHasTime = parsed.1
+        }
+        facts.append(f)
+        if facts.count > 400 { facts.removeFirst(facts.count - 400) }
+        save()
+        return f
+    }
+
+    /// Memories that fit the current situation by meaning, plus those due around now.
+    func recall(situation: [Float], now: Date, limit: Int = 3) -> [Fact] {
+        var scored: [(Double, Fact)] = []
+        for f in facts {
+            guard let v = f.vector else { continue }
+            let s = SemanticMemory.dot(v, situation)
+            if s > 0.86 { scored.append((s, f)) }
+        }
+        var out = scored.sorted { $0.0 > $1.0 }.prefix(limit).map { $0.1 }
+        let cal = Calendar.current
+        for f in facts where f.eventDate != nil && !out.contains(where: { $0.value == f.value }) {
+            let days = cal.dateComponents([.day], from: cal.startOfDay(for: now), to: cal.startOfDay(for: f.eventDate!)).day ?? 99
+            if days >= 0 && days <= 1 { out.append(f) }
+        }
+        return Array(out.prefix(limit + 2))
     }
 
     func removeAll() {

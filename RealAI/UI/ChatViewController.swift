@@ -14,7 +14,13 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private let sendButton = UIButton(type: .system)
     private let photoButton = UIButton(type: .system)
     private let face = UIImageView(image: UIImage(named: "face_neutral"))
+    private let thinkBubble = UILabel()
     private var faceReset: DispatchWorkItem?
+    private var talkTimer: Timer?
+    private var talkUntil = Date.distantPast
+    private var talkFrame = 0
+    private var typingPreview: String?
+    private let thinkingTexts = ["denkt nach …", "hmm …", "überlegt …", "sucht Worte …", "erinnert sich …"]
     private var inputBottom: NSLayoutConstraint!
 
     private var typingVisible = false
@@ -33,7 +39,32 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         face.translatesAutoresizingMaskIntoConstraints = false
         face.widthAnchor.constraint(equalToConstant: 36).isActive = true
         face.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        navigationItem.titleView = face
+
+        // face in the middle, a small thought bubble next to it while the AI thinks
+        let titleBox = UIView(frame: CGRect(x: 0, y: 0, width: 200, height: 40))
+        titleBox.translatesAutoresizingMaskIntoConstraints = false
+        titleBox.addSubview(face)
+        thinkBubble.translatesAutoresizingMaskIntoConstraints = false
+        thinkBubble.font = UIFont.italicSystemFont(ofSize: 11)
+        thinkBubble.textColor = Theme.secondary
+        thinkBubble.backgroundColor = Theme.aiBubble
+        thinkBubble.layer.cornerRadius = 9
+        thinkBubble.layer.masksToBounds = true
+        thinkBubble.textAlignment = .center
+        thinkBubble.alpha = 0
+        titleBox.addSubview(thinkBubble)
+        NSLayoutConstraint.activate([
+            titleBox.widthAnchor.constraint(equalToConstant: 200),
+            titleBox.heightAnchor.constraint(equalToConstant: 40),
+            face.centerXAnchor.constraint(equalTo: titleBox.centerXAnchor),
+            face.centerYAnchor.constraint(equalTo: titleBox.centerYAnchor),
+            thinkBubble.leadingAnchor.constraint(equalTo: face.trailingAnchor, constant: 2),
+            thinkBubble.bottomAnchor.constraint(equalTo: face.centerYAnchor, constant: -1),
+            thinkBubble.heightAnchor.constraint(equalToConstant: 18)
+        ])
+        navigationItem.titleView = titleBox
+        NotificationCenter.default.addObserver(self, selector: #selector(speechStarted), name: SpeechManager.started, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(speechFinished), name: SpeechManager.finished, object: nil)
 
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "⚙️", style: .plain, target: self, action: #selector(openSettings))
         navigationItem.rightBarButtonItems = [
@@ -83,7 +114,53 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     // MARK: Face
 
+    // MARK: Face: talking and thinking
+
+    /// Moves the mouth for `duration` seconds (or while the voice is speaking).
+    private func talk(for duration: TimeInterval) {
+        talkUntil = max(talkUntil, Date().addingTimeInterval(duration))
+        guard talkTimer == nil else { return }
+        faceReset?.cancel()
+        let t = Timer(timeInterval: 0.13, repeats: true) { [weak self] timer in
+            guard let self = self else { timer.invalidate(); return }
+            if Date() > self.talkUntil && !self.speech.isSpeaking {
+                timer.invalidate()
+                self.talkTimer = nil
+                self.face.image = UIImage(named: "face_neutral")
+                return
+            }
+            self.talkFrame = (self.talkFrame + 1) % 4
+            let frames = ["face_talk1", "face_talk2", "face_talk1", "face_neutral"]
+            self.face.image = UIImage(named: frames[self.talkFrame])
+        }
+        RunLoop.main.add(t, forMode: .common)
+        talkTimer = t
+    }
+
+    @objc private func speechStarted() {
+        talk(for: 0.5)
+    }
+
+    @objc private func speechFinished() {
+        talkUntil = Date()
+    }
+
+    private func setThinking(_ on: Bool) {
+        if on {
+            thinkBubble.text = "  💭 " + (thinkingTexts.randomElement() ?? "denkt nach …") + "  "
+            thinkBubble.layer.removeAllAnimations()
+            UIView.animate(withDuration: 0.25, animations: { self.thinkBubble.alpha = 1 }) { _ in
+                UIView.animate(withDuration: 0.8, delay: 0, options: [.repeat, .autoreverse, .allowUserInteraction],
+                               animations: { self.thinkBubble.alpha = 0.55 }, completion: nil)
+            }
+        } else {
+            thinkBubble.layer.removeAllAnimations()
+            UIView.animate(withDuration: 0.25) { self.thinkBubble.alpha = 0 }
+        }
+    }
+
     private func showFace(_ name: String) {
+        guard talkTimer == nil else { return }
         faceReset?.cancel()
         face.image = UIImage(named: name)
         let work = DispatchWorkItem { [weak self] in self?.face.image = UIImage(named: "face_neutral") }
@@ -234,6 +311,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         if indexPath.row >= log.messages.count {
             let cell = tableView.dequeueReusableCell(withIdentifier: TypingCell.reuseID, for: indexPath) as! TypingCell
             cell.setStatus(nil)
+            cell.setPreview(typingPreview)
             return cell
         }
         let m = log.messages[indexPath.row]
@@ -329,11 +407,23 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     private func setTyping(_ on: Bool) {
+        if !on { typingPreview = nil }
+        setThinking(on)
         guard on != typingVisible else { return }
         let ip = IndexPath(row: log.messages.count, section: 0)
         typingVisible = on
         if on { tableView.insertRows(at: [ip], with: .fade) } else { tableView.deleteRows(at: [ip], with: .fade) }
         if on { scrollToBottom(animated: true) }
+    }
+
+    /// Shows the first word of the coming answer with "…" in the typing bubble.
+    private func showTypingPreview(_ text: String) {
+        guard typingVisible else { return }
+        let first = text.split(separator: " ").first.map(String.init) ?? ""
+        guard !first.isEmpty, text.count > first.count + 1 else { return }
+        typingPreview = first + " …"
+        let ip = IndexPath(row: log.messages.count, section: 0)
+        (tableView.cellForRow(at: ip) as? TypingCell)?.setPreview(typingPreview)
     }
 
     private func stems(of m: ChatMessage) -> Set<String> {
@@ -380,9 +470,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             lastID = m.id
             if let id = seg.sentence?.id { context.append(id) }
         }
-        let newFacts = UserFacts.shared.learn(from: text)
-        if !newFacts.isEmpty {
-            appendNote("💾 Gemerkt: " + newFacts.map { "\($0.category): \($0.value)" }.joined(separator: " · "))
+        // memories: by meaning when the meaning model is ready (in meaningReply), otherwise by text rules
+        if !MeaningService.shared.isReady {
+            let newFacts = UserFacts.shared.learn(from: text)
+            if !newFacts.isEmpty {
+                appendNote("💾 Gemerkt: " + newFacts.map { "\($0.category): \($0.value)" }.joined(separator: " · "))
+            }
         }
         scheduleReply(query: text, context: context, reactTo: lastID, answered: answered, before: before)
     }
@@ -469,8 +562,29 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         setTyping(true)
         let ids = context + [answered, before].compactMap { $0 }
         MeaningService.shared.ensureVectors(ids) { [weak self] in
-            guard let self = self, token == self.replyToken else { return }
+            SemanticFacts.shared.prepare { [weak self] in
+                self?.meaningReplyStep(query: query, context: context, token: token, answered: answered, before: before)
+            }
+        }
+    }
+
+    private func meaningReplyStep(query: String, context: [String], token: Int, answered: String?, before: String?) {
+        do {
             let mem = SemanticMemory.shared
+            // memories: does a sentence sound like something worth remembering?
+            var remembered: [String] = []
+            for id in context {
+                guard let s = store.sentence(id), let v = mem.vector(id),
+                      let d = SemanticFacts.shared.detect(text: s.text, vector: v) else { continue }
+                let reason = "wie „\(d.example)“, \(d.percent) %"
+                if UserFacts.shared.addSemantic(text: s.text, category: d.category, vector: v, reason: reason) != nil {
+                    remembered.append("\(d.category): \(s.text) (\(reason))")
+                }
+            }
+            if !remembered.isEmpty {
+                appendNote("💾 Gemerkt: " + remembered.map { $0.components(separatedBy: " (").first ?? $0 }.joined(separator: " · "))
+            }
+            guard token == self.replyToken else { return }
             // learn from your answer: "after something like A, I say B"
             if let a = answered, let va = mem.vector(a), let aText = self.store.sentence(a)?.text {
                 let situationA = mem.situation(latest: va, previous: before.flatMap { mem.vector($0) })
@@ -490,8 +604,17 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             let q = SemanticMemory.normalized(sum)
             let situation = mem.situation(latest: q, previous: answered.flatMap { mem.vector($0) })
             let isQuestion = query.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+            let justSaved = Set(context.compactMap { self.store.sentence($0)?.text })
+            let recalled = UserFacts.shared.recall(situation: q, now: Date())
+                .filter { !justSaved.contains($0.value) }
+                .map { f -> (String, [Float]) in
+                    var label = "\(f.category): \(f.value)"
+                    if let d = f.eventDate { label += " (" + ChatDates.header(d) + ")" }
+                    return (label, f.vector ?? q)
+                }
             guard let result = mem.choose(message: query, messageVector: q, situation: situation,
-                                          exclude: Set(context), isQuestion: isQuestion, date: Date()) else {
+                                          exclude: Set(context), isQuestion: isQuestion, date: Date(),
+                                          remembered: remembered, recalled: recalled) else {
                 self.setTyping(false)
                 self.sentenceReply(query: query, context: context, token: token)
                 return
@@ -529,9 +652,16 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private func showReply(_ s: Sentence, context: [String], token: Int, thoughtID: String? = nil, completion: (() -> Void)?) {
         let duration = typingDuration(for: s)
         if duration > 0 { setTyping(true) }
+        if duration > 1.2, !s.isImage {
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration * 0.55) { [weak self] in
+                guard let self = self, token == self.replyToken else { return }
+                self.showTypingPreview(s.text)
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             guard let self = self, token == self.replyToken else { return }
             self.setTyping(false)
+            if !s.isImage { self.talk(for: min(4, 0.4 + Double(s.text.count) * 0.05)) }
             var m = ChatMessage(kind: .ai, text: s.text, sentenceID: s.id, contextIDs: context, imageName: s.image)
             m.thoughtID = thoughtID
             self.appendMessage(m)

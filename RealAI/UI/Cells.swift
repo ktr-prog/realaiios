@@ -119,6 +119,7 @@ final class BubbleCell: UITableViewCell {
         label.numberOfLines = 0
         label.font = UIFont.systemFont(ofSize: 16)
         label.textColor = Theme.text
+        label.setContentHuggingPriority(.required, for: .horizontal)
         stack.addArrangedSubview(label)
 
         reactionButton.translatesAutoresizingMaskIntoConstraints = false
@@ -229,9 +230,14 @@ final class BubbleCell: UITableViewCell {
             let ratio = img.size.width > 0 ? img.size.height / img.size.width : 1
             photoWidth.constant = w
             photoHeight.constant = min(320, max(80, w * ratio))
+            photoWidth.isActive = true
+            photoHeight.isActive = true
             setInsets(vertical: 3, horizontal: 3)
         } else {
             photo.isHidden = true
+            // a hidden photo must not keep the bubble 220 pt wide: the bubble is only as wide as the text
+            photoWidth.isActive = false
+            photoHeight.isActive = false
             label.isHidden = false
             label.text = text
             setInsets(vertical: 9, horizontal: 14)
@@ -293,9 +299,22 @@ final class TypingCell: UITableViewCell {
     static let reuseID = "TypingCell"
 
     private let status = UILabel()
+    private let preview = UILabel()
+    private let dotStack = UIStackView()
 
     func setStatus(_ text: String?) {
         status.text = text
+    }
+
+    /// Shows the first word of the coming answer ("Ich …") instead of the dots.
+    func setPreview(_ text: String?) {
+        preview.text = text
+        let show = text != nil
+        guard preview.isHidden == show else { return }
+        UIView.transition(with: contentView, duration: 0.2, options: .transitionCrossDissolve, animations: {
+            self.preview.isHidden = !show
+            self.dotStack.isHidden = show
+        }, completion: nil)
     }
 
     private let dots: [UIView] = (0..<3).map { _ in UIView() }
@@ -317,12 +336,22 @@ final class TypingCell: UITableViewCell {
         status.textColor = Theme.secondary
         contentView.addSubview(status)
 
-        let stack = UIStackView()
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        let content = UIStackView()
+        content.translatesAutoresizingMaskIntoConstraints = false
+        content.axis = .horizontal
+        content.alignment = .center
+        bubble.addSubview(content)
+
+        let stack = dotStack
         stack.axis = .horizontal
         stack.spacing = 5
         stack.alignment = .center
-        bubble.addSubview(stack)
+        content.addArrangedSubview(stack)
+
+        preview.font = UIFont.italicSystemFont(ofSize: 16)
+        preview.textColor = Theme.secondary
+        preview.isHidden = true
+        content.addArrangedSubview(preview)
 
         for d in dots {
             d.translatesAutoresizingMaskIntoConstraints = false
@@ -340,10 +369,11 @@ final class TypingCell: UITableViewCell {
             status.leadingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: 10),
             status.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -12),
             status.centerYAnchor.constraint(equalTo: bubble.centerYAnchor),
-            stack.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 15),
-            stack.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -15),
-            stack.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -16)
+            content.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 9),
+            content.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -9),
+            content.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
+            content.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 16),
+            content.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -16)
         ])
     }
 

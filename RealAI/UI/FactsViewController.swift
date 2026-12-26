@@ -31,7 +31,7 @@ final class FactsViewController: UITableViewController {
         tableView.reloadData()
         if store.facts.isEmpty {
             let label = UILabel()
-            label.text = "Noch nichts gemerkt.\nSchreib z. B. „ich heiße …“, „ich wohne in …“,\n„ich mag …“ oder „merk dir, dass …“."
+            label.text = "Noch nichts gemerkt.\nErzähl einfach von dir – Name, Wohnort, was du magst, Pläne …\nLöschst du eine falsche Erinnerung, lernt die KI daraus."
             label.numberOfLines = 0
             label.textAlignment = .center
             label.textColor = Theme.secondary
@@ -56,8 +56,22 @@ final class FactsViewController: UITableViewController {
             let c = (alert?.textFields?[0].text ?? "").trimmingCharacters(in: .whitespaces)
             let v = (alert?.textFields?[1].text ?? "").trimmingCharacters(in: .whitespaces)
             guard !v.isEmpty else { return }
-            self?.store.add(category: c.isEmpty ? "Notiz" : c, value: v)
-            self?.reload()
+            let category = c.isEmpty ? "Notiz" : c
+            guard MeaningService.shared.isReady else {
+                self?.store.add(category: category, value: v)
+                self?.reload()
+                return
+            }
+            // by meaning: also becomes a new example, so similar sentences are remembered in future
+            MeaningService.shared.embed([v]) { vectors in
+                if let vec = vectors.first ?? nil {
+                    self?.store.addSemantic(text: v, category: category, vector: vec, reason: "von dir hinzugefügt")
+                    SemanticFacts.shared.learnMemory(category: category, text: v, vector: vec)
+                } else {
+                    self?.store.add(category: category, value: v)
+                }
+                self?.reload()
+            }
         })
         present(alert, animated: true, completion: nil)
     }
@@ -73,13 +87,20 @@ final class FactsViewController: UITableViewController {
         let f = store.facts[indexPath.row]
         cell.textLabel?.numberOfLines = 0
         cell.textLabel?.text = f.value
-        cell.detailTextLabel?.text = f.category
+        var detail = f.category
+        if let d = f.eventDate { detail += " · " + ChatDates.header(d) }
+        if let r = f.reason { detail += " · " + r }
+        cell.detailTextLabel?.numberOfLines = 0
+        cell.detailTextLabel?.text = detail
         return cell
     }
 
     override func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle,
                             forRowAt indexPath: IndexPath) {
         guard editingStyle == .delete else { return }
+        // deleting teaches the meaning model: sentences like this are not memories
+        let f = store.facts[indexPath.row]
+        if let v = f.vector, f.reason != "von dir hinzugefügt" { SemanticFacts.shared.learnNotAMemory(text: f.value, vector: v) }
         store.remove(at: indexPath.row)
         tableView.deleteRows(at: [indexPath], with: .automatic)
         if store.facts.isEmpty { reload() }
