@@ -5,3 +5,8 @@ Payload/
 build.log
 RealAI/Info.plist
 .DS_Store
+vendor/
+.llama-src/
+.llama-build/
+project-nollm.yml
+build*.log

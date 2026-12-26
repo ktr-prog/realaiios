@@ -358,6 +358,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             if let id = seg.sentence?.id { context.append(id) }
         }
         DayStats.shared.record(text, date: now)
+        let newFacts = UserFacts.shared.learn(from: text)
+        if !newFacts.isEmpty {
+            appendNote("💾 Gemerkt: " + newFacts.map { "\($0.category): \($0.value)" }.joined(separator: " · "))
+        }
         scheduleReply(query: text, context: context, reactTo: lastID)
     }
 
@@ -429,6 +433,59 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 }
             }
 
+            if LLMService.shared.isUsable {
+                self.modelReply(query: query, context: context, token: token)
+                return
+            }
+            self.sentenceReply(query: query, context: context, token: token)
+        }
+    }
+
+    /// Reply from the Gemma language model (several short bubbles), plus a fitting picture from memory.
+    private func modelReply(query: String, context: [String], token: Int) {
+        setTyping(true)
+        LLMService.shared.respond(messages: log.messages, facts: UserFacts.shared.promptBlock()) { [weak self] result in
+            guard let self = self, token == self.replyToken else { return }
+            switch result {
+            case .success(let lines) where !lines.isEmpty:
+                self.postLines(lines, index: 0, token: token) { [weak self] in
+                    guard let self = self else { return }
+                    if Settings.speechEnabled { self.speech.speak(lines.joined(separator: " ")) }
+                    if let img = self.engine.pickImage(query: query, contextIDs: context, date: Date()) {
+                        self.showReply(img, context: context, token: token, completion: nil)
+                    }
+                }
+            case .success:
+                self.setTyping(false)
+                self.sentenceReply(query: query, context: context, token: token)
+            case .failure(let error):
+                self.setTyping(false)
+                self.appendNote("Sprachmodell: \(error.localizedDescription) – ich antworte mit der Satz-KI.")
+                self.sentenceReply(query: query, context: context, token: token)
+            }
+        }
+    }
+
+    private func postLines(_ lines: [String], index: Int, token: Int, completion: @escaping () -> Void) {
+        guard index < lines.count else {
+            completion()
+            return
+        }
+        let line = lines[index]
+        let factor: Double = [0: 0.0, 1: 0.5, 3: 1.6][Settings.typingSpeed] ?? 1.0
+        let delay = index == 0 ? 0 : min(4, (0.3 + Double(line.count) * 0.04) * factor)
+        if delay > 0 { setTyping(true) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self, token == self.replyToken else { return }
+            self.setTyping(false)
+            self.appendMessage(ChatMessage(kind: .ai, text: line))
+            self.postLines(lines, index: index + 1, token: token, completion: completion)
+        }
+    }
+
+    /// Reply from the sentence AI (your own remembered sentences and pictures).
+    private func sentenceReply(query: String, context: [String], token: Int) {
+        do {
             guard self.engine.hasSentences else {
                 self.appendNote("Ich kenne noch nichts. Schreib mir etwas, dann lerne ich daraus.")
                 return

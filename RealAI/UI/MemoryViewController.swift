@@ -21,9 +21,15 @@ final class MemoryViewController: UITableViewController {
         sortControl.selectedSegmentIndex = 0
         sortControl.addTarget(self, action: #selector(reload), for: .valueChanged)
         navigationItem.titleView = sortControl
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Über dich", style: .plain,
+                                                            target: self, action: #selector(openFacts))
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 64
         Theme.style(tableView)
+    }
+
+    @objc private func openFacts() {
+        navigationController?.pushViewController(FactsViewController(), animated: true)
     }
 
     override func viewWillAppear(_ animated: Bool) {

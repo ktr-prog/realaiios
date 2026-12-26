@@ -32,6 +32,12 @@ enum Settings {
         set { defaults.set(newValue, forKey: "excludedWords") }
     }
 
+    /// Use the Gemma language model for chatting (when it is downloaded and part of the build).
+    static var llmEnabled: Bool {
+        get { return defaults.object(forKey: "llmEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "llmEnabled") }
+    }
+
     /// 0 = off, 1 = fast, 2 = normal, 3 = slow
     static var typingSpeed: Int {
         get { return defaults.object(forKey: "typingSpeed") as? Int ?? 2 }

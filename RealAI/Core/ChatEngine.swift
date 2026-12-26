@@ -87,6 +87,30 @@ final class ChatEngine {
         return pick
     }
 
+    /// A picture from memory that clearly fits (learned from your answers and 👍/👎), or nil.
+    func pickImage(query: String, contextIDs: [String], date: Date) -> Sentence? {
+        var qStems = TextTools.stems(query)
+        for c in contextIDs { qStems.formUnion(store.stems(for: c)) }
+        let boost = pairBoost(contexts: contextIDs, queryStems: qStems)
+        var expected: [String: Double] = [:]
+        for q in qStems {
+            for (w, v) in store.assoc[q] ?? [:] { expected[w, default: 0] += v }
+        }
+        var scored: [(Sentence, Double)] = []
+        for s in store.sentences where s.isImage {
+            let sStems = store.stems(for: s.id)
+            var a = 0.0
+            for c in sStems { a += expected[c] ?? 0 }
+            a /= Double(max(1, qStems.count * sStems.count)).squareRoot()
+            let fit = 1.5 * (boost[s.id] ?? 0) + 1.2 * a + 0.3 * TimeContext.fit(s.time, now: date)
+            if fit > 1.0 { scored.append((s, fit)) }
+        }
+        guard !scored.isEmpty, Double.random(in: 0..<1) < 0.6 else { return nil }
+        let pick = weightedPick(scored)
+        store.markUsed(pick.id)
+        return pick
+    }
+
     /// Optional second sentence: only one that was clearly learned as a follow-up to `first`.
     func pickFollowUp(after first: Sentence, date: Date) -> Sentence? {
         guard let row = store.pairs[first.id] else { return nil }

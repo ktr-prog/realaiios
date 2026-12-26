@@ -27,6 +27,11 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: de.realai.ios
         PRODUCT_NAME: RealAI
         INFOPLIST_FILE: RealAI/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: RealAI/LLM/RealAI-Bridging-Header.h  # LLAMA
+        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/vendor/llama/include  # LLAMA
+        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/vendor/llama/lib  # LLAMA
+        OTHER_LDFLAGS: "-lllama_all -lc++ -framework Accelerate"  # LLAMA
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: HAVE_LLAMA  # LLAMA
     info:
       path: RealAI/Info.plist
       properties:
@@ -38,6 +43,7 @@ targets:
         UIFileSharingEnabled: true
         NSPhotoLibraryUsageDescription: Damit du Real AI Bilder schicken kannst.
         LSSupportsOpeningDocumentsInPlace: true
+        UIRequiresFullScreen: false
         ITSAppUsesNonExemptEncryption: false
         UIRequiredDeviceCapabilities:
           - arm64
