@@ -100,7 +100,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
         case .model: return 4
-        case .writer: return 2
+        case .writer: return 3
         case .voice: return speech.useSupertonic ? 5 : 3
         case .chat: return 1
         case .data: return 4
@@ -188,6 +188,9 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 cell.textLabel?.text = "Modell"
                 cell.detailTextLabel?.text = writerStatusText
                 cell.accessoryType = .disclosureIndicator
+            } else if indexPath.row == 1 {
+                cell.textLabel?.text = "Schreib-Modell testen"
+                cell.textLabel?.textColor = writer.isReady ? Theme.accent : Theme.secondary
             } else {
                 cell.textLabel?.text = "Modell importieren (Dateien)"
                 cell.textLabel?.textColor = Theme.accent
@@ -260,7 +263,11 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             default: break
             }
         case .writer:
-            if indexPath.row == 0 { writerTapped() } else { importModel() }
+            switch indexPath.row {
+            case 0: writerTapped()
+            case 1: testWriter()
+            default: importModel()
+            }
         case .voice:
             let rows = speech.useSupertonic ? ["switch", "engine", "speaker", "model", "test"] : ["switch", "engine", "test"]
             switch rows[indexPath.row] {
@@ -324,6 +331,40 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             a.addAction(UIAlertAction(title: "OK", style: .cancel, handler: nil))
             present(a, animated: true, completion: nil)
         }
+    }
+
+    private func testWriter() {
+        guard writer.isReady else {
+            simpleAlert("Nicht bereit", "Lade zuerst das Schreib-Modell.")
+            return
+        }
+        let ask = UIAlertController(title: "Schreib-Modell testen", message: "Schreib einen Satz. Es wird nichts gespeichert.", preferredStyle: .alert)
+        ask.addTextField { f in
+            f.text = "Mir geht's heute echt mies 😢 übermorgen hab ich OP und voll Angst"
+            f.keyboardAppearance = .dark
+        }
+        ask.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+        ask.addAction(UIAlertAction(title: "Testen", style: .default) { [weak self, weak ask] _ in
+            guard let self = self else { return }
+            let text = ask?.textFields?.first?.text ?? ""
+            let wait = UIAlertController(title: "Schreib-Modell liest …", message: nil, preferredStyle: .alert)
+            self.present(wait, animated: true, completion: nil)
+            MemoryWriter.shared.analyze(message: text, aiBefore: nil, now: Date()) { [weak self] a in
+                var msg = String(format: "%.1f Sekunden\n\n", a.seconds)
+                if let e = a.error { msg += "⚠️ \(e)\n\n" }
+                if let m = a.mood { msg += "Stimmung: \(m)\n" }
+                if let i = a.intent { msg += "Anliegen: \(i)\n" }
+                for n in a.notes { msg += "\(UserFacts.icons[n.category] ?? "•") \(n.category): \(n.text)\n" }
+                msg += "\nRohausgabe:\n" + (a.raw.isEmpty ? "(leer)" : a.raw)
+                wait.dismiss(animated: true) {
+                    let r = UIAlertController(title: "Ergebnis", message: msg, preferredStyle: .alert)
+                    r.addAction(UIAlertAction(title: "Kopieren", style: .default) { _ in UIPasteboard.general.string = msg })
+                    r.addAction(UIAlertAction(title: "OK", style: .cancel, handler: nil))
+                    self?.present(r, animated: true, completion: nil)
+                }
+            }
+        })
+        present(ask, animated: true, completion: nil)
     }
 
     private func writerTapped() {

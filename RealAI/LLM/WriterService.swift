@@ -101,7 +101,7 @@ final class WriterService: NSObject, URLSessionDownloadDelegate {
     // MARK: Running
 
     /// Runs the model once. `completion` (main thread) gets the text or an error message, and the seconds it took.
-    func generate(system: String, user: String, maxTokens: Int,
+    func generate(fixedSystem: String, system: String, user: String, maxTokens: Int,
                   completion: @escaping (String?, String?, Double) -> Void) {
         guard let url = modelURL else {
             completion(nil, "Schreib-Modell nicht geladen.", 0)
@@ -113,7 +113,7 @@ final class WriterService: NSObject, URLSessionDownloadDelegate {
             var error: String?
             do {
                 if self?.model == nil { self?.model = try WriterModel(path: url.path) }
-                text = try self?.model?.generate(system: system, user: user, maxTokens: maxTokens)
+                text = try self?.model?.generate(fixedSystem: fixedSystem, system: system, user: user, maxTokens: maxTokens)
             } catch let e {
                 error = e.localizedDescription
                 self?.model = nil

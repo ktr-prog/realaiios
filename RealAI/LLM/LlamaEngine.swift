@@ -206,24 +206,59 @@ final class WriterModel {
         }
     }
 
-    /// One chat turn (system + user) → the model's answer (greedy).
-    func generate(system: String, user: String, maxTokens: Int) throws -> String {
+    private var cachedPrefix: String?
+    private var cachedState: [UInt8] = []
+    private var cachedCount = 0
+
+    /// One chat turn → the model's answer (greedy). `fixedSystem` never changes, so its computed state
+    /// is kept and only `system` (date, known notes) and `user` are computed each time.
+    /// Stops as soon as the JSON object is closed.
+    func generate(fixedSystem: String, system: String, user: String, maxTokens: Int) throws -> String {
         guard let ctx = ctx, let sampler = sampler else { throw AppError("Schreib-Modell nicht geladen.") }
-        // LFM2 chat format (ChatML with <|startoftext|>)
-        let prompt = "<|startoftext|><|im_start|>system\n\(system)<|im_end|>\n<|im_start|>user\n\(user)<|im_end|>\n<|im_start|>assistant\n"
-        var tokens = tokenize(prompt)
-        if tokens.count > Int(contextSize) - maxTokens - 8 { tokens = Array(tokens.suffix(Int(contextSize) - maxTokens - 8)) }
-        if let mem = llama_get_memory(ctx) { llama_memory_clear(mem, true) }
+        let prefix = "<|startoftext|><|im_start|>system\n\(fixedSystem)\n"
+        let rest = "\(system)<|im_end|>\n<|im_start|>user\n\(user)<|im_end|>\n<|im_start|>assistant\n"
+        guard let mem = llama_get_memory(ctx) else { throw AppError("Kein Speicher-Kontext.") }
+        llama_memory_clear(mem, true)
+        var pos = 0
+        var restored = false
+        if cachedPrefix == prefix, !cachedState.isEmpty {
+            let n = cachedState.withUnsafeBufferPointer { llama_state_seq_set_data(ctx, $0.baseAddress, $0.count, 0) }
+            if n > 0 { pos = cachedCount; restored = true } else { llama_memory_clear(mem, true) }
+        }
+        if !restored {
+            let pt = tokenize(prefix)
+            try feed(pt, start: 0, wantLogits: false)
+            pos = pt.count
+            let size = llama_state_seq_get_size(ctx, 0)
+            var buf = [UInt8](repeating: 0, count: size)
+            let got = buf.withUnsafeMutableBufferPointer { llama_state_seq_get_data(ctx, $0.baseAddress, size, 0) }
+            if got > 0 {
+                cachedState = Array(buf.prefix(got))
+                cachedPrefix = prefix
+                cachedCount = pt.count
+            }
+        }
+        var tokens = tokenize(rest)
+        let room = Int(contextSize) - pos - maxTokens - 8
+        if tokens.count > room { tokens = Array(tokens.suffix(max(16, room))) }
         llama_sampler_reset(sampler)
-        try feed(tokens, start: 0, wantLogits: true)
-        var pos = tokens.count
+        try feed(tokens, start: pos, wantLogits: true)
+        pos += tokens.count
         var bytes: [UInt8] = []
-        for _ in 0..<maxTokens {
+        var depth = 0, inString = false, escaped = false, started = false
+        generation: for _ in 0..<maxTokens {
             let token = llama_sampler_sample(sampler, ctx, -1)
             if llama_vocab_is_eog(vocab, token) { break }
             let p = piece(token)
-            if String(decoding: p, as: UTF8.self) == "<|im_end|>" { break }
             bytes.append(contentsOf: p)
+            for c in p {
+                if inString {
+                    if escaped { escaped = false } else if c == 0x5C { escaped = true } else if c == 0x22 { inString = false }
+                } else if c == 0x22 { inString = true }
+                else if c == 0x7B || c == 0x5B { depth += 1; started = true }
+                else if c == 0x7D || c == 0x5D { depth -= 1; if started && depth <= 0 { break generation } }
+            }
+            if pos >= Int(contextSize) - 2 { break }
             try feed([token], start: pos, wantLogits: true)
             pos += 1
         }
@@ -249,7 +284,7 @@ final class MeaningModel {
 final class WriterModel {
     static let isAvailable = false
     init(path: String) throws { throw AppError("Dieser Build enthält kein Schreib-Modell.") }
-    func generate(system: String, user: String, maxTokens: Int) throws -> String { return "" }
+    func generate(fixedSystem: String, system: String, user: String, maxTokens: Int) throws -> String { return "" }
 }
 
 #endif

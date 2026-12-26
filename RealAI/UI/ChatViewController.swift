@@ -562,8 +562,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private var writerHintShown = false
 
     private func writerStatusText(_ a: MemoryWriter.Analysis) -> String {
-        if let e = a.error { return "Schreib-Modell: \(e)" }
-        return String(format: "gelesen vom Schreib-Modell in %.1f s", a.seconds)
+        var t = a.error.map { "Schreib-Modell: \($0)" } ?? "gelesen vom Schreib-Modell"
+        t += String(format: " · %.1f s", a.seconds)
+        if !a.raw.isEmpty { t += "\n✍️ Rohausgabe: " + String(a.raw.prefix(600)) }
+        return t
     }
 
     private func annotate(_ turn: Turn) {
@@ -572,8 +574,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                                        writer: writerStatusText(a))
     }
 
-    /// Reply chosen by meaning and learned experience. First the writing model reads the message
-    /// (mood, meaning, memories); the reply waits for it at most 15 seconds.
+    /// Reply chosen by meaning and learned experience. The writing model reads the message
+    /// (mood, meaning, memories) at the same time and adds its notes to the thought when done.
     private func meaningReply(query: String, context: [String], token: Int, answered: String?, before: String?) {
         setTyping(true)
         let ids = context + [answered, before].compactMap { $0 }
@@ -591,29 +593,18 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             MeaningService.shared.ensureVectors(ids, completion: proceed)
             return
         }
+        // the writing model reads along in the background; the reply does not wait for it
         let text = context.compactMap { store.sentence($0)?.text }.joined(separator: "\n")
         let aiBefore = answered.flatMap { store.sentence($0)?.text }
-        var vectorsReady = false
-        var writerDone = false
-        var timedOut = false
         MemoryWriter.shared.analyze(message: text.isEmpty ? query : text, aiBefore: aiBefore, now: Date()) { [weak self] a in
             turn.analysis = a
             MemoryWriter.shared.store(a, source: text.isEmpty ? query : text) { lines, saved in
                 turn.lines = lines
                 if !saved.isEmpty { self?.appendNote("💾 Gemerkt: " + saved.joined(separator: " · ")) }
                 self?.annotate(turn)
-                writerDone = true
-                if vectorsReady { proceed() }
             }
         }
-        MeaningService.shared.ensureVectors(ids) {
-            vectorsReady = true
-            if writerDone || timedOut { proceed() }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
-            timedOut = true
-            if vectorsReady { proceed() }
-        }
+        MeaningService.shared.ensureVectors(ids, completion: proceed)
     }
 
     private func meaningReplyStep(query: String, context: [String], token: Int, answered: String?, before: String?, turn: Turn) {
@@ -658,7 +649,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 annotate(turn)
             } else if WriterService.shared.isReady {
                 mem.annotate(thoughtID: result.1.id, mood: nil, intent: nil, remembered: [],
-                             writer: "Schreib-Modell liest noch … (kommt gleich nach)")
+                             writer: "Schreib-Modell liest noch … (öffne den Gedanken gleich nochmal)")
             } else {
                 mem.annotate(thoughtID: result.1.id, mood: nil, intent: nil, remembered: [],
                              writer: "Schreib-Modell nicht geladen – keine Stimmung, keine Erinnerungen.")

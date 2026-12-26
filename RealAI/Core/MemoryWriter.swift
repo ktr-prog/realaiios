@@ -35,25 +35,28 @@ final class MemoryWriter {
         return f
     }()
 
-    func systemPrompt(now: Date) -> String {
-        var s = """
-        Identify and extract information matching the following schema.
-        Return data as a JSON object. Missing data should be omitted.
-        The text is a chat message in German from the user to their AI friend. Write all values in German.
+    /// Never changes, so the model computes it only once.
+    static let fixedPrompt = """
+    Identify and extract information matching the following schema.
+    Return data as a JSON object. Missing data should be omitted.
+    The text is a chat message in German from the user to their AI friend. Write all values in German.
 
-        Schema:
-        - stimmung: the user's mood right now in 1-3 German words, read from the words and the emojis (e.g. "traurig", "gestresst", "gut gelaunt", "verliebt")
-        - anliegen: what the user means or wants, one short German sentence starting with "User"
-        - erinnerungen: list of things worth remembering long-term about the user. Each item:
-          - kategorie: one of "Gefühle", "Erlebnisse", "Termine", "Grenzen", "Vorlieben", "Personen", "Über mich"
-          - text: short German summary in third person starting with "User", e.g. "User hatte einen schlechten Tag", "User war mit seinen Eltern in den Pilzen", "User hat Angst vor der OP am 23.11.2026", "User möchte nicht beleidigt werden"
-          - datum: YYYY-MM-DD if it is about a specific day (work out "heute", "morgen", "gestern" and weekdays from today's date)
-          - uhrzeit: HH:MM if a time is mentioned
+    Schema:
+    - stimmung: the user's mood right now in 1-3 German words, read from the words and the emojis (e.g. "traurig", "gestresst", "gut gelaunt", "verliebt")
+    - anliegen: what the user means or wants, one short German sentence starting with "User"
+    - erinnerungen: list of things worth remembering long-term about the user. Each item:
+      - kategorie: one of "Gefühle", "Erlebnisse", "Termine", "Grenzen", "Vorlieben", "Personen", "Über mich"
+      - text: short German summary in third person starting with "User", e.g. "User hatte einen schlechten Tag", "User war mit seinen Eltern in den Pilzen", "User hat Angst vor der OP am 23.11.2026", "User möchte nicht beleidigt werden"
+      - datum: YYYY-MM-DD if it is about a specific day (work out "heute", "morgen", "gestern" and weekdays from today's date)
+      - uhrzeit: HH:MM if a time is mentioned
 
-        Today is \(MemoryWriter.weekday.string(from: now)).
-        Greetings, small talk, plain questions and things the AI said are not memories.
-        """
-        let known = UserFacts.shared.recent(8).map { "- " + $0.value }
+    Greetings, small talk, plain questions and things the AI said are not memories.
+    """
+
+    /// The part that changes: today's date and your corrections.
+    func dynamicPrompt(now: Date) -> String {
+        var s = "Today is \(MemoryWriter.weekday.string(from: now))."
+        let known = UserFacts.shared.recent(6).map { "- " + $0.value }
         if !known.isEmpty { s += "\nAlready remembered (do not repeat):\n" + known.joined(separator: "\n") }
         let rejected = UserFacts.shared.rejected.map { "- " + $0 }
         if !rejected.isEmpty { s += "\nThe user deleted these notes, do not write notes like them:\n" + rejected.joined(separator: "\n") }
@@ -65,22 +68,52 @@ final class MemoryWriter {
     /// Runs the writing model on your message. `completion` on the main thread.
     func analyze(message: String, aiBefore: String?, now: Date, completion: @escaping (Analysis) -> Void) {
         var user = ""
-        if let a = aiBefore, !a.isEmpty { user += "(Die KI hatte vorher gesagt: „\(a.prefix(200))“)\n\n" }
+        if let a = aiBefore, !a.isEmpty { user += "(Die KI hatte vorher gesagt: „\(a.prefix(160))“)\n\n" }
         user += message
-        WriterService.shared.generate(system: systemPrompt(now: now), user: user, maxTokens: 220) { text, error, seconds in
+        WriterService.shared.generate(fixedSystem: MemoryWriter.fixedPrompt, system: dynamicPrompt(now: now),
+                                      user: user, maxTokens: 200) { text, error, seconds in
             var a = MemoryWriter.parse(text ?? "", now: now)
             a.seconds = seconds
-            a.error = error ?? (text == nil ? "keine Ausgabe" : (a.raw.isEmpty ? "leere Ausgabe" : nil))
+            if let e = error { a.error = e }
+            else if text == nil || a.raw.isEmpty { a.error = "leere Ausgabe" }
             completion(a)
         }
     }
 
+    /// Closes brackets and strings of a JSON text that was cut off.
+    static func repaired(_ text: String) -> String {
+        var stack: [Character] = []
+        var inString = false, escaped = false
+        for c in text {
+            if inString {
+                if escaped { escaped = false } else if c == "\\" { escaped = true } else if c == "\"" { inString = false }
+            } else if c == "\"" { inString = true }
+            else if c == "{" { stack.append("}") } else if c == "[" { stack.append("]") }
+            else if c == "}" || c == "]" { if !stack.isEmpty { stack.removeLast() } }
+        }
+        var out = text
+        if inString { out += "\"" }
+        while out.last == "," || out.last == " " || out.last == "\n" { out.removeLast() }
+        out += String(stack.reversed())
+        return out
+    }
+
     static func parse(_ raw: String, now: Date) -> Analysis {
         var a = Analysis(mood: nil, intent: nil, notes: [], raw: raw.trimmingCharacters(in: .whitespacesAndNewlines), seconds: 0, error: nil)
-        guard let open = raw.firstIndex(of: "{"), let close = raw.lastIndex(of: "}"), open < close,
-              let data = String(raw[open...close]).data(using: .utf8),
-              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            if !a.raw.isEmpty { a.error = "Antwort war kein gültiges JSON" }
+        guard let open = raw.firstIndex(of: "{") else {
+            if !a.raw.isEmpty { a.error = "Antwort war kein JSON" }
+            return a
+        }
+        let body = String(raw[open...])
+        var root: [String: Any]?
+        var candidates = [body, repaired(body)]
+        if let close = body.lastIndex(of: "}") { candidates.insert(String(body[...close]), at: 0) }
+        for candidate in candidates {
+            if let data = candidate.data(using: .utf8),
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { root = obj; break }
+        }
+        guard let root = root else {
+            a.error = "Antwort war kein gültiges JSON"
             return a
         }
         func str(_ any: Any?) -> String? {
