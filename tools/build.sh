@@ -7,11 +7,12 @@ set -u
 cd "$(dirname "$0")/.."
 
 build() {  # $1 = spec, $2 = log, $3 = "pods" or ""
-  rm -rf build RealAI.xcodeproj RealAI.xcworkspace Pods Podfile.lock
+  rm -rf build RealAI.xcodeproj RealAI.xcworkspace Pods Podfile.lock .pods
   sleep 2
   xcodegen generate --spec "$1" || return 1
   local target=(-project RealAI.xcodeproj)
   if [ "$3" = "pods" ]; then
+    bash tools/ort_pods.sh > build-ortpods.log 2>&1; cat build-ortpods.log
     pod install --repo-update > build-pods.log 2>&1 || { echo "---- pod install failed ----"; tail -n 30 build-pods.log; return 1; }
     target=(-workspace RealAI.xcworkspace)
   fi

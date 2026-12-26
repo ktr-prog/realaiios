@@ -13,3 +13,4 @@ build.log
 build/
 project-nollm.yml
 vendor/
+.pods/
