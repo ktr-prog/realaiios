@@ -4,6 +4,8 @@
 .DS_Store
 .llama-build/
 .llama-src/
+.ort-dl/
+.pods/
 Payload/
 Podfile.lock
 Pods/
@@ -12,5 +14,5 @@ build*.log
 build.log
 build/
 project-nollm.yml
+project-ort.yml
 vendor/
-.pods/
