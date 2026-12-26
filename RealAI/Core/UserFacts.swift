@@ -7,7 +7,11 @@ final class UserFacts {
     struct Fact: Codable {
         var category: String
         var value: String
+        /// when you told it
         var date: Date
+        /// date the fact is about ("morgen", "am 3.1.", "um 18 Uhr"), if any
+        var eventDate: Date?
+        var eventHasTime: Bool?
     }
 
     private(set) var facts: [Fact] = []
@@ -116,7 +120,11 @@ final class UserFacts {
     @discardableResult
     func add(category: String, value: String) -> Fact? {
         let key = TextTools.folded(value)
-        let f = Fact(category: category, value: value, date: Date())
+        var f = Fact(category: category, value: value, date: Date())
+        if let parsed = TimeParser.parse(value, reference: Date()) {
+            f.eventDate = parsed.0
+            f.eventHasTime = parsed.1
+        }
         if UserFacts.multi.contains(category) {
             if facts.contains(where: { $0.category == category && TextTools.folded($0.value) == key }) { return nil }
             facts.append(f)
@@ -149,16 +157,135 @@ final class UserFacts {
         if let data = try? JSONEncoder().encode(facts) { try? data.write(to: fileURL, options: .atomic) }
     }
 
-    /// Block for the language model's system prompt.
+    var preferredName: String? {
+        return facts.first(where: { $0.category == "Name" })?.value
+    }
+
+    private static let dayFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "EEE d.M.yy"
+        return f
+    }()
+
+    private static let timeFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    private static func when(_ f: Fact) -> String? {
+        guard let d = f.eventDate else { return nil }
+        return dayFormat.string(from: d) + (f.eventHasTime == true ? " " + timeFormat.string(from: d) : "")
+    }
+
+    /// Block for the system prompt (stable: no "today/tomorrow" here, so the cache stays valid).
     func promptBlock() -> String {
         guard !facts.isEmpty else { return "" }
-        var order: [String] = []
-        var grouped: [String: [String]] = [:]
+        var lines: [String] = []
         for f in facts {
-            if grouped[f.category] == nil { order.append(f.category) }
-            grouped[f.category, default: []].append(f.value)
+            var line = "- \(f.category): \(f.value)"
+            if let w = UserFacts.when(f) { line += " (Termin: \(w))" }
+            if UserFacts.multi.contains(f.category) { line += " [erzählt am \(UserFacts.dayFormat.string(from: f.date))]" }
+            lines.append(line)
         }
-        let lines = order.map { "- \($0): \(grouped[$0]!.joined(separator: "; "))" }
-        return "Was du über mich weißt (nutze es natürlich, wenn es passt):\n" + lines.joined(separator: "\n")
+        return lines.joined(separator: "\n")
+    }
+
+    /// What is due around now (yesterday … in 7 days), for the newest message.
+    func dueBlock(now: Date) -> String {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: now)
+        var lines: [(Date, String)] = []
+        for f in facts {
+            guard let d = f.eventDate else { continue }
+            let days = cal.dateComponents([.day], from: today, to: cal.startOfDay(for: d)).day ?? 99
+            guard days >= -1 && days <= 7 else { continue }
+            if f.eventHasTime == true, days == 0, d < now.addingTimeInterval(-3 * 3600) { continue }
+            let label: String
+            switch days {
+            case -1: label = "gestern"
+            case 0: label = "heute"
+            case 1: label = "morgen"
+            default: label = "in \(days) Tagen (\(UserFacts.dayFormat.string(from: d)))"
+            }
+            let time = f.eventHasTime == true ? " um " + UserFacts.timeFormat.string(from: d) : ""
+            lines.append((d, "- \(label)\(time): \(f.value)"))
+        }
+        guard !lines.isEmpty else { return "" }
+        return "[Gerade wichtig – sprich es an, wenn es passt]\n" + lines.sorted { $0.0 < $1.0 }.map { $0.1 }.joined(separator: "\n")
+    }
+}
+
+/// Finds a date/time in German text: heute, morgen, übermorgen, gestern, am Freitag, nächste Woche,
+/// am Wochenende, am 3.1.(2027), um 18 Uhr, 18:30.
+enum TimeParser {
+    private static let weekdays = ["sonntag": 1, "montag": 2, "dienstag": 3, "mittwoch": 4, "donnerstag": 5, "freitag": 6, "samstag": 7]
+
+    private static func match(_ pattern: String, _ text: String) -> [String]? {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let ns = text as NSString
+        guard let m = re.firstMatch(in: text, options: [], range: NSRange(location: 0, length: ns.length)) else { return nil }
+        return (0..<m.numberOfRanges).map { m.range(at: $0).location == NSNotFound ? "" : ns.substring(with: m.range(at: $0)) }
+    }
+
+    static func parse(_ text: String, reference: Date) -> (Date, Bool)? {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: reference)
+        var day: Date?
+
+        if match("\\bübermorgen\\b", text) != nil {
+            day = cal.date(byAdding: .day, value: 2, to: today)
+        } else if match("(?<!guten )\\bmorgen\\b(?! früh)|\\bmorgen früh\\b", text) != nil {
+            day = cal.date(byAdding: .day, value: 1, to: today)
+        } else if match("\\bvorgestern\\b", text) != nil {
+            day = cal.date(byAdding: .day, value: -2, to: today)
+        } else if match("\\bgestern\\b", text) != nil {
+            day = cal.date(byAdding: .day, value: -1, to: today)
+        } else if match("\\bheute\\b", text) != nil {
+            day = today
+        } else if match("\\bnächste woche\\b", text) != nil {
+            day = cal.date(byAdding: .day, value: 7, to: today)
+        } else if match("\\b(?:am |dieses |übers )?wochenende\\b", text) != nil {
+            let wd = cal.component(.weekday, from: today)
+            day = cal.date(byAdding: .day, value: (7 - wd + 7) % 7, to: today)
+        } else if let m = match("\\b(sonntag|montag|dienstag|mittwoch|donnerstag|freitag|samstag)\\b", text),
+                  let target = weekdays[m[1].lowercased()] {
+            let wd = cal.component(.weekday, from: today)
+            var diff = (target - wd + 7) % 7
+            if diff == 0 { diff = 7 }
+            day = cal.date(byAdding: .day, value: diff, to: today)
+        }
+        if let m = match("\\b(\\d{1,2})\\.(\\d{1,2})\\.(\\d{2,4})?", text),
+           let d = Int(m[1]), let mo = Int(m[2]), (1...31).contains(d), (1...12).contains(mo) {
+            var comps = DateComponents()
+            comps.day = d
+            comps.month = mo
+            var year = cal.component(.year, from: today)
+            if let y = Int(m[3]) { year = y < 100 ? 2000 + y : y }
+            comps.year = year
+            if var date = cal.date(from: comps) {
+                if m[3].isEmpty, date < cal.date(byAdding: .day, value: -30, to: today)! {
+                    date = cal.date(byAdding: .year, value: 1, to: date)!
+                }
+                day = date
+            }
+        }
+
+        var hour: Int?
+        var minute = 0
+        if let m = match("\\bum (\\d{1,2})(?:[:.](\\d{2}))?\\s*(?:uhr)?\\b", text) ?? match("\\b(\\d{1,2}):(\\d{2})\\b", text),
+           let h = Int(m[1]), (0...23).contains(h) {
+            hour = h
+            minute = Int(m[2]) ?? 0
+        }
+        guard day != nil || hour != nil else { return nil }
+        var base = day ?? today
+        if let h = hour {
+            base = cal.date(bySettingHour: h, minute: min(59, minute), second: 0, of: base) ?? base
+            if day == nil && base < reference { base = cal.date(byAdding: .day, value: 1, to: base) ?? base }
+        }
+        return (base, hour != nil)
     }
 }

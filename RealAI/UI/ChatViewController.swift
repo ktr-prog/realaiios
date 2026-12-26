@@ -257,7 +257,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         let isUser = (m.kind == .user)
         var caption = m.date.map { ChatDates.time($0) }
         var vote: Int?
-        if !isUser, let sid = m.sentenceID {
+        if !isUser, m.experienceID != nil {
+            vote = m.vote
+            if let n = m.learnedFrom { caption = (caption.map { $0 + " · " } ?? "") + "gelernt aus \(n) Beispiel\(n == 1 ? "" : "en")" }
+        } else if !isUser, let sid = m.sentenceID {
             if store.sentence(sid) != nil {
                 vote = m.vote
             } else {
@@ -458,11 +461,17 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     /// Reply from the Gemma language model (several short bubbles), plus a fitting picture from memory.
     private func modelReply(query: String, context: [String], token: Int) {
         setTyping(true)
-        LLMService.shared.respond(messages: log.messages, facts: UserFacts.shared.promptBlock()) { [weak self] result in
+        let now = Date()
+        // what k-AI learned: similar situations with your 👍/👎 and reactions, plus things due now
+        let examples = ExperienceStore.shared.examples(for: query, date: now)
+        let extra = [UserFacts.shared.dueBlock(now: now), examples.promptBlock].filter { !$0.isEmpty }.joined(separator: "\n")
+        LLMService.shared.respond(messages: log.messages, facts: UserFacts.shared.promptBlock(), extra: extra) { [weak self] result in
             guard let self = self, token == self.replyToken else { return }
             switch result {
             case .success(let lines) where !lines.isEmpty:
-                self.postLines(lines, index: 0, token: token) { [weak self] in
+                let expID = ExperienceStore.shared.add(context: query.isEmpty ? "(Foto)" : query,
+                                                        reply: lines.joined(separator: "\n"), date: now)
+                self.postLines(lines, index: 0, token: token, experienceID: expID, learnedFrom: examples.count) { [weak self] in
                     guard let self = self else { return }
                     if Settings.speechEnabled { self.speech.speak(lines.joined(separator: " ")) }
                     if let img = self.engine.pickImage(query: query, contextIDs: context, date: Date()) {
@@ -480,7 +489,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
-    private func postLines(_ lines: [String], index: Int, token: Int, completion: @escaping () -> Void) {
+    private func postLines(_ lines: [String], index: Int, token: Int, experienceID: String, learnedFrom: Int,
+                           completion: @escaping () -> Void) {
         guard index < lines.count else {
             completion()
             return
@@ -492,8 +502,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self = self, token == self.replyToken else { return }
             self.setTyping(false)
-            self.appendMessage(ChatMessage(kind: .ai, text: line))
-            self.postLines(lines, index: index + 1, token: token, completion: completion)
+            var m = ChatMessage(kind: .ai, text: line)
+            m.experienceID = experienceID
+            if index == lines.count - 1, learnedFrom > 0 { m.learnedFrom = learnedFrom }
+            self.appendMessage(m)
+            self.postLines(lines, index: index + 1, token: token, experienceID: experienceID,
+                           learnedFrom: learnedFrom, completion: completion)
         }
     }
 
@@ -539,6 +553,21 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private func vote(messageID: String, value: Int) {
         guard let index = log.index(of: messageID) else { return }
         var m = log.messages[index]
+        if m.kind == .ai, let exp = m.experienceID {
+            // one vote per k-AI reply: all its bubbles show the same vote
+            let new = (m.vote == value) ? 0 : value
+            ExperienceStore.shared.vote(id: exp, old: m.vote, new: new, date: m.date ?? Date())
+            for (i, other) in log.messages.enumerated() where other.experienceID == exp {
+                var o = other
+                o.vote = new
+                log.update(o)
+                UIView.performWithoutAnimation {
+                    tableView.reloadRows(at: [IndexPath(row: i, section: 0)], with: .none)
+                }
+            }
+            if new == 1 { showFace("face_encourage") } else if new == -1 { showFace("face_discourage") }
+            return
+        }
         guard m.kind == .ai, let sid = m.sentenceID, store.sentence(sid) != nil else { return }
         let new = (m.vote == value) ? 0 : value
         engine.applyVote(sentenceID: sid, old: m.vote, new: new, contextIDs: m.contextIDs, date: m.date ?? Date())
@@ -575,6 +604,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         guard let i = log.index(of: messageID) else { return }
         var m = log.messages[i]
         engine.learnUserReaction(stems: stems(of: m), old: m.userReaction, new: new)
+        if let exp = m.experienceID {
+            ExperienceStore.shared.react(id: exp, old: m.userReaction, new: new, date: m.date ?? Date())
+        }
         m.userReaction = new
         log.update(m)
         reloadMessage(messageID)

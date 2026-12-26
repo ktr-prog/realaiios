@@ -342,6 +342,10 @@ struct ChatMessage: Codable {
     var userReaction: String?
     /// The AI's tapback on this bubble
     var aiReaction: String?
+    /// k-AI reply: entry in the learning memory (all bubbles of one reply share it)
+    var experienceID: String?
+    /// k-AI reply: how many learned examples were used
+    var learnedFrom: Int?
 
     init(kind: Kind, text: String, sentenceID: String? = nil, contextIDs: [String] = [], imageName: String? = nil) {
         self.kind = kind

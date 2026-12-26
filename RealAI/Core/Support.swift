@@ -38,6 +38,18 @@ enum Settings {
         set { defaults.set(newValue, forKey: "llmEnabled") }
     }
 
+    /// Name of the character (k-AI by default).
+    static var personaName: String {
+        get { return defaults.string(forKey: "personaName") ?? "k-AI" }
+        set { defaults.set(newValue, forKey: "personaName") }
+    }
+
+    /// Own prompt (nil = built-in prompt). "{name}" is replaced by the name.
+    static var customPrompt: String? {
+        get { return defaults.string(forKey: "customPrompt") }
+        set { defaults.set(newValue, forKey: "customPrompt") }
+    }
+
     /// 0 = off, 1 = fast, 2 = normal, 3 = slow
     static var typingSpeed: Int {
         get { return defaults.object(forKey: "typingSpeed") as? Int ?? 2 }

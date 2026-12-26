@@ -42,6 +42,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         LLMService.shared.suspend()
         SentenceStore.shared.saveNow(sync: true)
         ChatLog.shared.saveNow(sync: true)
+        ExperienceStore.shared.saveNow()
     }
 
     func applicationWillTerminate(_ application: UIApplication) {

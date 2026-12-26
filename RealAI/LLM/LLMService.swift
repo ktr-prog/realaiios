@@ -9,8 +9,15 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
 
     static let displayName = "k-AI"
     static let fileName = "k-AI.gguf"
-    static let downloadURL = URL(string: "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf")!
-    static let approxSize = "3,2 GB"
+    static let modelDescription = "Gemma 3 270M"
+    /// tried in this order (a mirror is used if a file is missing)
+    static let downloadURLs = [
+        URL(string: "https://huggingface.co/ggml-org/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-Q8_0.gguf")!,
+        URL(string: "https://huggingface.co/unsloth/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-Q8_0.gguf")!
+    ]
+    static let approxSize = "290 MB"
+    private var urlIndex = 0
+    private var tryNextURL = false
     static let backgroundSessionID = "de.realai.ios.k-ai-download"
 
     /// The model lives in Documents, so it shows up in the Files app ("Real AI") and can be copied or AirDropped.
@@ -163,7 +170,7 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
     }
 
     private static func isModelFile(_ url: URL) -> Bool {
-        return (size(url) ?? 0) > 500_000_000
+        return (size(url) ?? 0) > 50_000_000
     }
 
     /// Checks the "GGUF" magic bytes.
@@ -312,7 +319,8 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
         case .notNeeded:
             unsetenv("LLAMA_PLE_SIDECAR")
         }
-        let e = try LlamaEngine(path: url.path)
+        let big = (LLMService.size(url) ?? 0) > 1_000_000_000
+        let e = try LlamaEngine(path: url.path, contextSize: big ? 1536 : 2048)
         let stamp = "\(LLMService.size(url) ?? 0)"
         if UserDefaults.standard.string(forKey: "k-AI-state-stamp") == stamp,
            FileManager.default.fileExists(atPath: LLMService.stateURL.path) {
@@ -358,7 +366,13 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
     }
 
     /// Generates a reply for the chat. `completion` runs on the main thread with the cleaned lines.
-    func respond(messages: [ChatMessage], facts: String, completion: @escaping (Result<[String], Error>) -> Void) {
+    /// True when the installed file is still the big Gemma 4 model (slow on old iPhones).
+    var isBigModel: Bool {
+        guard let url = modelURL else { return false }
+        return (LLMService.size(url) ?? 0) > 1_000_000_000
+    }
+
+    func respond(messages: [ChatMessage], facts: String, extra: String = "", completion: @escaping (Result<[String], Error>) -> Void) {
         guard let url = modelURL else {
             completion(.failure(AppError("Kein Modell gefunden.")))
             return
@@ -368,10 +382,10 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
         if start > count { start = max(0, count - 12) }
         // keep the beginning stable (fast, reuses the cache) and drop old messages in big steps
         let chars = messages[start...].reduce(0) { $0 + $1.text.count + 12 }
-        if chars > 2800 { start = max(start, count - 8) }
+        if chars > (isBigModel ? 2800 : 4200) { start = max(start, count - 8) }
         historyStart = start
 
-        let turns = Persona.turns(messages: messages, start: start, facts: facts)
+        let turns = Persona.turns(messages: messages, start: start, facts: facts, extra: extra)
         let limit = maxTokens
         busy = true
         generating = true
@@ -425,10 +439,16 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
 
     // MARK: Download (background session: keeps going when the app is closed)
 
-    func startDownload() {
+    func startDownload(fresh: Bool = false) {
         guard task == nil, LlamaEngine.isAvailable else { return }
         lastError = nil
-        let t = resumeData.map { session.downloadTask(withResumeData: $0) } ?? session.downloadTask(with: LLMService.downloadURL)
+        if fresh {
+            resumeData = nil
+            urlIndex = 0
+        }
+        tryNextURL = false
+        let url = LLMService.downloadURLs[min(urlIndex, LLMService.downloadURLs.count - 1)]
+        let t = resumeData.map { session.downloadTask(withResumeData: $0) } ?? session.downloadTask(with: url)
         resumeData = nil
         task = t
         t.resume()
@@ -474,7 +494,11 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         let code = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         guard code == 200 else {
-            lastError = "Download fehlgeschlagen (HTTP \(code))."
+            if urlIndex + 1 < LLMService.downloadURLs.count {
+                tryNextURL = true
+            } else {
+                lastError = "Download fehlgeschlagen (HTTP \(code))."
+            }
             return
         }
         let dest = LLMService.standardURL
@@ -500,6 +524,12 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
             }
         }
         task = nil
+        if tryNextURL {
+            urlIndex += 1
+            resumeData = nil
+            startDownload()
+            return
+        }
         notify()
         if error == nil { DispatchQueue.main.async { self.prepareIfNeeded() } }
     }
