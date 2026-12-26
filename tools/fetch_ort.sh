@@ -22,13 +22,15 @@ fw=$(find "$slice" -maxdepth 1 -name "*.framework" | head -1)
 if [ -n "$fw" ]; then
   bin="$fw/$(basename "$fw" .framework)"
   hdr="$fw/Headers"
+  [ -d "$hdr" ] || hdr=$(find "$root" -type d -name Headers | head -1)
 else
   bin=$(find "$slice" -name "*.a" | head -1)
   hdr=$(find "$root" -type d -name Headers | head -1)
 fi
 file "$bin"
 file "$bin" | grep -q "ar archive" || { echo "not a static library - would need embedding"; exit 1; }
-cp "$bin" vendor/ort/lib/libonnxruntime.a
+lipo "$bin" -thin arm64 -output vendor/ort/lib/libonnxruntime.a 2>/dev/null || cp "$bin" vendor/ort/lib/libonnxruntime.a
+file vendor/ort/lib/libonnxruntime.a
 find "$hdr" -name "*.h" -exec cp {} vendor/ort/include/ \;
 ls vendor/ort/include
 grep -m1 "define ORT_API_VERSION" vendor/ort/include/onnxruntime_c_api.h
