@@ -3,9 +3,10 @@ import UIKit
 final class SettingsViewController: UITableViewController {
 
     private let speech = SpeechManager.shared
+    private let llm = LLMService.shared
 
     private enum Section: Int, CaseIterable {
-        case voice, chat, data, info
+        case model, voice, chat, data, info
     }
 
     init() {
@@ -20,6 +21,17 @@ final class SettingsViewController: UITableViewController {
         super.viewDidLoad()
         title = "Einstellungen"
         Theme.style(tableView)
+        NotificationCenter.default.addObserver(self, selector: #selector(llmChanged), name: LLMService.didChange, object: nil)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func llmChanged() {
+        UIView.performWithoutAnimation {
+            tableView.reloadSections(IndexSet(integer: Section.model.rawValue), with: .none)
+        }
     }
 
     private func typingName(_ v: Int) -> String {
@@ -31,6 +43,16 @@ final class SettingsViewController: UITableViewController {
         }
     }
 
+    private var modelStatusText: String {
+        switch llm.status {
+        case .notInBuild: return "Nicht im Build"
+        case .notDownloaded: return "Laden (\(LLMService.approxSize))"
+        case .downloading(let p): return "Lädt … \(Int(p * 100)) %"
+        case .ready: return "Bereit"
+        case .failed: return "Fehler – tippen"
+        }
+    }
+
     // MARK: Table
 
     override func numberOfSections(in tableView: UITableView) -> Int {
@@ -39,16 +61,18 @@ final class SettingsViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
+        case .model: return 2
         case .voice: return 2
         case .chat: return 1
-        case .data: return 2
+        case .data: return 3
         case .info: return 1
         }
     }
 
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch Section(rawValue: section)! {
-        case .voice: return "Sprachausgabe (Deutsch)"
+        case .model: return "Sprachmodell (Gemma 4 E2B)"
+        case .voice: return "Vorlesen"
         case .chat: return "Chat"
         case .data: return "Daten"
         case .info: return "Info"
@@ -56,8 +80,22 @@ final class SettingsViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard Section(rawValue: section)! == .voice else { return nil }
-        return "Benutzt die deutsche iOS-Systemstimme. Weitere Stimmen: iOS-Einstellungen › Bedienungshilfen › Gesprochene Inhalte › Stimmen."
+        switch Section(rawValue: section)! {
+        case .model:
+            switch llm.status {
+            case .notInBuild:
+                return "Dieser Build enthält llama.cpp nicht (der Bau für iOS 12 ist gescheitert). Die KI antwortet mit deinen eigenen Sätzen."
+            case .failed(let e):
+                return e
+            default:
+                return "Mit Modell schreibt \(Persona.name) eigene Antworten, komplett auf dem Gerät. Ohne Modell antwortet die Satz-KI mit deinen Sätzen. " +
+                       "Download einmalig, am besten im WLAN, App geöffnet lassen. Auf älteren iPhones kann eine Antwort länger dauern."
+            }
+        case .voice:
+            return "Benutzt die deutsche iOS-Systemstimme."
+        default:
+            return nil
+        }
     }
 
     override func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
@@ -72,6 +110,20 @@ final class SettingsViewController: UITableViewController {
         let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
         Theme.style(cell)
         switch Section(rawValue: indexPath.section)! {
+        case .model:
+            if indexPath.row == 0 {
+                cell.textLabel?.text = "Zum Chatten nutzen"
+                let sw = UISwitch()
+                sw.isOn = Settings.llmEnabled
+                sw.isEnabled = LlamaEngine.isAvailable
+                sw.addTarget(self, action: #selector(llmSwitchChanged(_:)), for: .valueChanged)
+                cell.accessoryView = sw
+                cell.selectionStyle = .none
+            } else {
+                cell.textLabel?.text = "Modell"
+                cell.detailTextLabel?.text = modelStatusText
+                cell.accessoryType = .disclosureIndicator
+            }
         case .voice:
             if indexPath.row == 0 {
                 cell.textLabel?.text = "Antworten vorlesen"
@@ -89,15 +141,16 @@ final class SettingsViewController: UITableViewController {
             cell.detailTextLabel?.text = typingName(Settings.typingSpeed)
             cell.accessoryType = .disclosureIndicator
         case .data:
-            cell.textLabel?.text = indexPath.row == 0 ? "Gedächtnis löschen" : "Chatverlauf löschen"
+            cell.textLabel?.text = ["Gedächtnis löschen", "Erinnerungen über dich löschen", "Chatverlauf löschen"][indexPath.row]
             cell.textLabel?.textColor = Theme.destructive
         case .info:
             cell.textLabel?.numberOfLines = 0
             cell.textLabel?.font = UIFont.systemFont(ofSize: 13)
             cell.textLabel?.textColor = Theme.secondary
             cell.textLabel?.text =
-                "Alle Antworten stammen von einer KI, die nur Sätze benutzt, die du ihr geschrieben hast. " +
-                "Gedächtnis und Chat liegen als brain.json und chat.json im Ordner „Real AI“ der Dateien-App.\n\n" +
+                "\(Persona.name) ist eine KI. Antworten des Sprachmodells sind maschinell erzeugt und können falsch sein. " +
+                "Alles bleibt auf diesem Gerät (Ordner „Real AI“ in der Dateien-App).\n\n" +
+                "Modell: Gemma 4 E2B von Google (Apache 2.0), läuft über llama.cpp. " +
                 "Idee und ursprüngliche Logik: „Real AI (text)“ von Oblivionburn."
             cell.selectionStyle = .none
         }
@@ -109,21 +162,57 @@ final class SettingsViewController: UITableViewController {
         if !sender.isOn { speech.stop() }
     }
 
+    @objc private func llmSwitchChanged(_ sender: UISwitch) {
+        Settings.llmEnabled = sender.isOn
+    }
+
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         switch Section(rawValue: indexPath.section)! {
+        case .model:
+            if indexPath.row == 1 { modelTapped() }
         case .voice:
-            if indexPath.row == 1 { speech.speak("Hallo, ich bin Real AI. So klinge ich.") }
+            if indexPath.row == 1 { speech.speak("Hallo, ich bin \(Persona.name). So klinge ich.") }
         case .chat:
             pickTypingSpeed()
         case .data:
-            if indexPath.row == 0 { confirmClearMemory() } else { confirmClearChat() }
+            confirmClear(indexPath.row)
         case .info:
             break
         }
     }
 
     // MARK: Actions
+
+    private func simpleAlert(_ title: String, _ message: String?) {
+        let a = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "OK", style: .cancel, handler: nil))
+        present(a, animated: true, completion: nil)
+    }
+
+    private func modelTapped() {
+        switch llm.status {
+        case .notInBuild:
+            simpleAlert("Nicht verfügbar", "Dieser Build enthält kein Sprachmodell.")
+        case .notDownloaded, .failed:
+            let a = UIAlertController(title: "Gemma 4 E2B laden?",
+                                      message: "Etwa \(LLMService.approxSize) von Hugging Face. Am besten im WLAN, mit genug freiem Speicher. App bitte geöffnet lassen.",
+                                      preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Laden", style: .default) { [weak self] _ in self?.llm.startDownload() })
+            a.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+            present(a, animated: true, completion: nil)
+        case .downloading:
+            let a = UIAlertController(title: "Download pausieren?", message: "Er kann später fortgesetzt werden.", preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Pausieren", style: .destructive) { [weak self] _ in self?.llm.cancelDownload() })
+            a.addAction(UIAlertAction(title: "Weiter laden", style: .cancel, handler: nil))
+            present(a, animated: true, completion: nil)
+        case .ready:
+            let a = UIAlertController(title: "Gemma 4 E2B", message: "Das Modell ist installiert.", preferredStyle: .alert)
+            a.addAction(UIAlertAction(title: "Modell löschen", style: .destructive) { [weak self] _ in self?.llm.deleteModel() })
+            a.addAction(UIAlertAction(title: "OK", style: .cancel, handler: nil))
+            present(a, animated: true, completion: nil)
+        }
+    }
 
     private func pickTypingSpeed() {
         let alert = UIAlertController(title: "Tipp-Verzögerung", message: "Wie lange die KI „tippt“, bevor die Antwort erscheint.", preferredStyle: .alert)
@@ -138,21 +227,20 @@ final class SettingsViewController: UITableViewController {
         present(alert, animated: true, completion: nil)
     }
 
-    private func confirmClearMemory() {
-        let alert = UIAlertController(title: "Gedächtnis löschen?",
-                                      message: "Alle gespeicherten Sätze und Bewertungen gehen verloren.", preferredStyle: .alert)
+    private func confirmClear(_ row: Int) {
+        let titles = ["Gedächtnis löschen?", "Erinnerungen über dich löschen?", "Chatverlauf löschen?"]
+        let messages = ["Alle gespeicherten Sätze, Bilder und Gelerntes gehen verloren.",
+                        "Alles, was sich die KI über dich gemerkt hat, wird gelöscht.",
+                        "Gedächtnis und Erinnerungen bleiben erhalten."]
+        let alert = UIAlertController(title: titles[row], message: messages[row], preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Löschen", style: .destructive) { _ in
-            SentenceStore.shared.removeAll()
-        })
-        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
-        present(alert, animated: true, completion: nil)
-    }
-
-    private func confirmClearChat() {
-        let alert = UIAlertController(title: "Chatverlauf löschen?",
-                                      message: "Das Gedächtnis bleibt erhalten.", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "Löschen", style: .destructive) { _ in
-            ChatLog.shared.clear()
+            switch row {
+            case 0: SentenceStore.shared.removeAll()
+            case 1: UserFacts.shared.removeAll()
+            default:
+                ChatLog.shared.clear()
+                LLMService.shared.resetConversation()
+            }
         })
         alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
         present(alert, animated: true, completion: nil)
