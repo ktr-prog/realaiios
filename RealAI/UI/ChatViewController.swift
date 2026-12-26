@@ -348,10 +348,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             if image == nil { text = "📷 Bild nicht mehr vorhanden" }
         }
         let reactionList = [m.aiReaction, m.userReaction].compactMap { $0 }
+        let own = !isUser && m.sentenceID.flatMap { store.sentence($0)?.byAI } == true
+        if own { caption = (caption.map { $0 + " · " } ?? "") + "✍️ selbst formuliert" }
         cell.configure(text: text, image: image, isUser: isUser, vote: vote, captionText: caption,
                        headerText: headerText(at: indexPath.row),
                        reactions: reactionList.isEmpty ? nil : reactionList.joined(separator: " "),
-                       maxBubbleWidth: maxBubbleWidth, showThought: thoughtID != nil)
+                       maxBubbleWidth: maxBubbleWidth, showThought: thoughtID != nil, italic: own)
         if let tid = thoughtID {
             cell.onThought = { [weak self] in
                 guard let t = SemanticMemory.shared.thought(tid) else { return }
@@ -557,6 +559,15 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         var lines: [String] = []
         var thoughtID: String?
         var proceeded = false
+        var ownID: String?              // reply the writing model formulated (stored, italic)
+        var intentVector: [Float]?      // meaning of "what you mean", in the writing model's words
+    }
+
+    private static func average(_ vectors: [[Float]]) -> [Float]? {
+        guard let first = vectors.first else { return nil }
+        var sum = [Float](repeating: 0, count: first.count)
+        for v in vectors { for i in sum.indices where i < v.count { sum[i] += v[i] } }
+        return SemanticMemory.normalized(sum)
     }
 
     private var writerHintShown = false
@@ -588,22 +599,51 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         guard WriterService.shared.isReady else {
             if !writerHintShown {
                 writerHintShown = true
-                appendNote("Ohne Schreib-Modell merke ich mir nichts und lese keine Stimmung. Du kannst es in den Einstellungen laden.")
+                appendNote("Ohne Schreib-Modell merke ich mir nichts, lese keine Stimmung und formuliere nichts selbst. Du kannst es in den Einstellungen laden.")
             }
             MeaningService.shared.ensureVectors(ids, completion: proceed)
             return
         }
-        // the writing model reads along in the background; the reply does not wait for it
         let text = context.compactMap { store.sentence($0)?.text }.joined(separator: "\n")
-        MemoryWriter.shared.analyze(message: text.isEmpty ? query : text, now: Date()) { [weak self] a in
-            turn.analysis = a
-            MemoryWriter.shared.store(a, source: text.isEmpty ? query : text) { lines, saved in
-                turn.lines = lines
-                if !saved.isEmpty { self?.appendNote("💾 Gemerkt: " + saved.joined(separator: " · ")) }
-                self?.annotate(turn)
+        let message = text.isEmpty ? query : text
+        MeaningService.shared.ensureVectors(ids) { [weak self] in
+            guard let self = self else { return }
+            let mem = SemanticMemory.shared
+            // what it already knows about you that fits this message (so its own reply can use it)
+            let known = ChatViewController.average(context.compactMap { mem.vector($0) })
+                .map { UserFacts.shared.recall(situation: $0, now: Date()).map { $0.value } } ?? []
+            MemoryWriter.shared.analyze(message: message, known: known, now: Date()) { [weak self] a in
+                turn.analysis = a
+                MemoryWriter.shared.store(a, source: message) { lines, saved in
+                    turn.lines = lines
+                    if !saved.isEmpty { self?.appendNote("💾 Gemerkt: " + saved.joined(separator: " · ")) }
+                    self?.annotate(turn)
+                }
+                // describe a few stored sentences (tone) while we are at it
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    MemoryWriter.shared.describeSentences(count: 2)
+                    MemoryWriter.shared.describeWhileCharging()
+                }
+                guard !turn.proceeded else { return }
+                var texts: [String] = []
+                if let i = a.intent { texts.append(i) }
+                if let r = a.reply { texts.append(r) }
+                guard !texts.isEmpty else { proceed(); return }
+                MeaningService.shared.embed(texts) { vectors in
+                    guard !turn.proceeded else { return }
+                    var k = 0
+                    if a.intent != nil { turn.intentVector = vectors.first ?? nil; k = 1 }
+                    if let r = a.reply, k < vectors.count, let v = vectors[k] {
+                        let own = SentenceStore.shared.addAI(r)
+                        SemanticMemory.shared.setVector(v, for: own)
+                        turn.ownID = own.id
+                    }
+                    proceed()
+                }
             }
+            // the reply waits for the writing model at most 6 seconds
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { proceed() }
         }
-        MeaningService.shared.ensureVectors(ids, completion: proceed)
     }
 
     private func meaningReplyStep(query: String, context: [String], token: Int, answered: String?, before: String?, turn: Turn) {
@@ -619,15 +659,17 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 }
             }
             let vectors = context.compactMap { mem.vector($0) }
-            guard let first = vectors.first else {
+            guard vectors.first != nil else {
                 self.setTyping(false)
                 self.appendNote("Das Bedeutungs-Modell konnte deine Nachricht nicht verarbeiten" +
                                 (MeaningService.shared.lastError.map { ": \($0)" } ?? "."))
                 return
             }
-            var sum = [Float](repeating: 0, count: first.count)
-            for v in vectors { for i in sum.indices where i < v.count { sum[i] += v[i] } }
-            let q = SemanticMemory.normalized(sum)
+            var q = ChatViewController.average(vectors)!
+            // "what you mean" in the writing model's words helps to understand slang and emojis
+            if let iv = turn.intentVector, iv.count == q.count {
+                q = SemanticMemory.normalized(zip(q, iv).map { $0 + 0.6 * $1 })
+            }
             let situation = mem.situation(latest: q, previous: answered.flatMap { mem.vector($0) })
             let isQuestion = query.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
             let recalled = UserFacts.shared.recall(situation: q, now: Date())
@@ -636,9 +678,11 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                     if let d = f.eventDate { label += " (" + ChatDates.header(d) + ")" }
                     return (label, f.vector ?? q)
                 }
+            let boundaries = UserFacts.shared.facts.filter { $0.category == "Grenzen" }.map { $0.value }
             guard let result = mem.choose(message: query, messageVector: q, situation: situation,
                                           exclude: Set(context), isQuestion: isQuestion, date: Date(),
-                                          remembered: [], recalled: recalled) else {
+                                          remembered: [], recalled: recalled,
+                                          mood: turn.analysis?.mood, boundaries: boundaries, ownID: turn.ownID) else {
                 self.setTyping(false)
                 self.appendNote("Ich kenne noch keine Sätze, die ich sagen könnte. Schreib mir mehr.")
                 return
@@ -716,6 +760,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         guard let i = log.index(of: messageID) else { return }
         let current = log.messages[i].userReaction
         let sheet = UIAlertController(title: nil, message: "Reaktion", preferredStyle: .actionSheet)
+        let msg = log.messages[i]
+        if msg.kind == .user, msg.imageName == nil, msg.sentenceID != nil {
+            sheet.addAction(UIAlertAction(title: "✏️ Bearbeiten", style: .default) { [weak self] _ in
+                self?.editUserMessage(messageID)
+            })
+        }
         for r in Reaction.allCases {
             let title = r.rawValue + (r.rawValue == current ? "  ✓" : "")
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
@@ -731,6 +781,35 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         sheet.popoverPresentationController?.sourceView = source
         sheet.popoverPresentationController?.sourceRect = source.bounds
         present(sheet, animated: true, completion: nil)
+    }
+
+    /// Edits one of your messages; the sentence in the memory and every bubble with it change too.
+    private func editUserMessage(_ messageID: String) {
+        guard let i = log.index(of: messageID), let sid = log.messages[i].sentenceID else { return }
+        let alert = UIAlertController(title: "Nachricht bearbeiten",
+                                      message: "Wird überall geändert: im Chat und im Gedächtnis.", preferredStyle: .alert)
+        alert.addTextField { f in
+            f.text = self.log.messages[i].text
+            f.keyboardAppearance = .dark
+            f.autocapitalizationType = .sentences
+        }
+        alert.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+        alert.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let t = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty, self.store.edit(sid, text: t) else { return }
+            // if it now equals another sentence, both were merged into that one
+            let key = TextTools.key(t)
+            let newID = self.store.sentence(sid) != nil ? sid : (self.store.sentences.first { $0.key == key }?.id ?? sid)
+            for var m in self.log.messages where m.sentenceID == sid && m.kind == .user {
+                m.text = t
+                m.sentenceID = newID
+                self.log.update(m)
+            }
+            self.tableView.reloadData()
+            MeaningService.shared.ensureVectors([newID]) {}
+        })
+        present(alert, animated: true, completion: nil)
     }
 
     private func setUserReaction(messageID: String, to new: String?) {

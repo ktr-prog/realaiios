@@ -212,8 +212,10 @@ final class BubbleCell: UITableViewCell {
 
     /// vote: nil hides the 👍/👎 buttons (your own bubbles); otherwise your current vote (-1, 0, +1).
     func configure(text: String, image: UIImage?, isUser: Bool, vote: Int?, captionText: String?,
-                   headerText: String?, reactions: String?, maxBubbleWidth: CGFloat, showThought: Bool = false) {
+                   headerText: String?, reactions: String?, maxBubbleWidth: CGFloat, showThought: Bool = false,
+                   italic: Bool = false) {
         thoughtButton.isHidden = !showThought
+        label.font = italic ? UIFont.italicSystemFont(ofSize: 16) : UIFont.systemFont(ofSize: 16)
         header.text = headerText
         header.isHidden = (headerText == nil)
         headerTop.constant = headerText == nil ? 2 : 12

@@ -65,7 +65,8 @@ final class ThoughtsViewController: UITableViewController {
         case .ready: writer = "aktiv"
         case .failed(let e): writer = "Fehler: \(e)"
         }
-        return "Bedeutungs-Modell: \(state)\nSchreib-Modell: \(writer)\n\(cov.have)/\(cov.total) Sätze verstanden · \(mem.experiences.count) Erfahrungen gesammelt\n" +
+        let tp = MemoryWriter.shared.toneProgress
+        return "Bedeutungs-Modell: \(state)\nSchreib-Modell: \(writer) · \(tp.done)/\(tp.total) Sätze beschrieben (läuft beim Laden des Handys)\n\(cov.have)/\(cov.total) Sätze verstanden · \(mem.experiences.count) Erfahrungen gesammelt\n" +
                "Tippe auf einen Gedanken, um zu sehen, was die KI verstanden und abgewogen hat."
     }
 

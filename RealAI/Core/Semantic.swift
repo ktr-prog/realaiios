@@ -25,6 +25,10 @@ final class SemanticMemory {
         var topic: Double
         var time: Double
         var timeReason: String?
+        var tone: String?
+        var toneFit: Double?
+        var boundary: String?
+        var own: Bool?
     }
 
     struct Thought: Codable {
@@ -42,6 +46,7 @@ final class SemanticMemory {
         var mood: String?              // read by the writing model (words and emojis)
         var intent: String?            // what you meant, in the writing model's words
         var writer: String?            // status of the writing model for this message
+        var ownText: String?           // the reply the writing model formulated (if any)
     }
 
     private(set) var vectors: [String: [Float]] = [:]
@@ -55,6 +60,45 @@ final class SemanticMemory {
     private let vectorURL = Paths.documents.appendingPathComponent("k-AI-bedeutung.bin")
     private let experienceURL = Paths.documents.appendingPathComponent("k-AI-erfahrungen.plist")
     private let thoughtURL = Paths.documents.appendingPathComponent("k-AI-gedanken.plist")
+    private let moodToneURL = Paths.documents.appendingPathComponent("k-AI-stimmung-ton.plist")
+
+    static let moods = ["fröhlich", "traurig", "wütend", "gestresst", "ängstlich", "verliebt", "müde", "neutral"]
+    static let tones = ["tröstend", "fröhlich", "liebevoll", "frech", "beleidigend", "fragend", "traurig", "neutral"]
+
+    /// moodTone[mood][tone]: how well a sentence that sounds like `tone` fits when you feel `mood`.
+    /// Starts with common sense and is learned from your 👍/👎, reactions and answers.
+    private(set) var moodTone: [String: [String: Double]] = [
+        "traurig": ["tröstend": 0.8, "liebevoll": 0.5, "fröhlich": -0.3, "frech": -0.6, "beleidigend": -1.5],
+        "ängstlich": ["tröstend": 0.8, "liebevoll": 0.4, "frech": -0.6, "beleidigend": -1.5],
+        "wütend": ["tröstend": 0.4, "fragend": 0.2, "frech": -0.5, "beleidigend": -1.5],
+        "gestresst": ["tröstend": 0.6, "liebevoll": 0.2, "frech": -0.3, "beleidigend": -1.5],
+        "fröhlich": ["fröhlich": 0.6, "frech": 0.2, "traurig": -0.4, "beleidigend": -1.0],
+        "verliebt": ["liebevoll": 0.6, "fröhlich": 0.3, "beleidigend": -1.0],
+        "müde": ["tröstend": 0.3, "liebevoll": 0.2, "beleidigend": -1.0],
+        "neutral": ["beleidigend": -1.0]
+    ]
+
+    func toneFit(mood: String?, tone: String?) -> Double {
+        guard let m = mood, let t = tone else { return 0 }
+        return moodTone[m]?[t] ?? 0
+    }
+
+    private func learnMoodTone(mood: String?, tone: String?, reward: Float) {
+        guard let m = mood, let t = tone else { return }
+        let old = moodTone[m]?[t] ?? 0
+        moodTone[m, default: [:]][t] = max(-3, min(3, old + 0.15 * Double(reward)))
+    }
+
+    /// Maps the model's word to one of the fixed moods / tones.
+    static func match(_ raw: String?, in list: [String]) -> String? {
+        guard let raw = raw else { return nil }
+        let k = TextTools.folded(raw)
+        for x in list {
+            let fx = TextTools.folded(x)
+            if k.contains(fx) || (k.count >= 4 && fx.hasPrefix(String(k.prefix(5)))) { return x }
+        }
+        return nil
+    }
 
     private init() {
         loadVectors()
@@ -63,6 +107,10 @@ final class SemanticMemory {
         }
         if let d = try? Data(contentsOf: thoughtURL), let t = try? PropertyListDecoder().decode([Thought].self, from: d) {
             thoughts = t
+        }
+        if let d = try? Data(contentsOf: moodToneURL),
+           let m = try? PropertyListDecoder().decode([String: [String: Double]].self, from: d) {
+            moodTone = m
         }
         reindex()
     }
@@ -162,7 +210,8 @@ final class SemanticMemory {
 
     /// Picks the best stored sentence for the situation and records why.
     func choose(message: String, messageVector q: [Float], situation c: [Float], exclude: Set<String>,
-                isQuestion: Bool, date: Date, remembered: [String] = [], recalled: [(String, [Float])] = []) -> (Sentence, Thought)? {
+                isQuestion: Bool, date: Date, remembered: [String] = [], recalled: [(String, [Float])] = [],
+                mood: String? = nil, boundaries: [String] = [], ownID: String? = nil) -> (Sentence, Thought)? {
         let store = SentenceStore.shared
         let currentKey = TextTools.key(message)
 
@@ -195,11 +244,27 @@ final class SemanticMemory {
             // 3. time: morning, summer, 1 January … as learned from your feedback
             let timeInfo = TimeContext.explain(s.time, now: date)
             let time = max(-3, min(3, timeInfo.0))
-            var score = 1.6 * exp + 0.9 * topic + 0.6 * time + 0.15 / Double(1 + s.uses)
+            // 4. tone: does it sound right for how you feel?
+            let fit = toneFit(mood: mood, tone: s.tone)
+            // 5. your limits (e.g. "User möchte nicht beleidigt werden")
+            var boundary: String?
+            if let t = s.tone, t != "neutral" {
+                let stem = String(TextTools.folded(t).prefix(5))
+                boundary = boundaries.first { TextTools.folded($0).contains(stem) }
+            }
+            var score = 1.6 * exp + 0.9 * topic + 0.6 * time + 0.9 * fit + 0.15 / Double(1 + s.uses)
             if isQuestion { score += s.isQuestion ? -0.4 : 0.15 }
             if s.key == currentKey || exclude.contains(s.id) { score -= 1.5 }   // do not simply echo your message
-            scored.append((s, Candidate(text: s.text, score: score, experience: exp, evidence: evidence, topic: topic,
-                                        time: time, timeReason: timeInfo.1)))
+            if boundary != nil { score -= 3 }
+            if s.id == ownID { score += 0.8 }      // freshly written for this message: give it a real chance
+            else if s.byAI == true && evidence == 0 { score -= 0.3 }   // old own sentences without feedback
+            var cand = Candidate(text: s.text, score: score, experience: exp, evidence: evidence, topic: topic,
+                                 time: time, timeReason: timeInfo.1)
+            cand.tone = s.tone
+            cand.toneFit = mood != nil && s.tone != nil ? fit : nil
+            cand.boundary = boundary
+            cand.own = s.byAI == true ? true : nil
+            scored.append((s, cand))
         }
         guard !scored.isEmpty else { return nil }
         scored.sort { $0.1.score > $1.1.score }
@@ -218,17 +283,20 @@ final class SemanticMemory {
                               candidates: top.map { $0.1 }, chosen: chosen, feedback: [], context: c, sentenceID: pick.id,
                               remembered: remembered.isEmpty ? nil : remembered,
                               recalled: recalled.isEmpty ? nil : recalled.map { $0.0 })
-        thoughts.append(thought)
+        var t = thought
+        t.mood = mood
+        t.ownText = ownID.flatMap { store.sentence($0)?.text }
+        thoughts.append(t)
         if thoughts.count > 300 { thoughts.removeFirst(thoughts.count - 300) }
         scheduleSave()
-        return (pick, thought)
+        return (pick, t)
     }
 
     /// Adds what the writing model read (may arrive after the reply).
     func annotate(thoughtID: String, mood: String?, intent: String?, remembered: [String], writer: String) {
         guard let i = thoughts.lastIndex(where: { $0.id == thoughtID }) else { return }
-        thoughts[i].mood = mood
-        thoughts[i].intent = intent
+        if let m = mood { thoughts[i].mood = m }
+        if let it = intent { thoughts[i].intent = it }
         thoughts[i].remembered = remembered
         thoughts[i].writer = writer
         scheduleSave()
@@ -243,6 +311,7 @@ final class SemanticMemory {
         guard let i = thoughts.lastIndex(where: { $0.id == thoughtID }) else { return }
         let t = thoughts[i]
         addExperience(sentenceID: t.sentenceID, context: t.context, reward: reward, reason: note)
+        learnMoodTone(mood: t.mood, tone: SentenceStore.shared.sentence(t.sentenceID)?.tone, reward: reward)
         thoughts[i].feedback.append(note)
         scheduleSave()
     }
@@ -320,11 +389,14 @@ final class SemanticMemory {
         enc.outputFormat = .binary
         let e = try? enc.encode(experiences)
         let t = try? enc.encode(thoughts)
+        let mt = try? enc.encode(moodTone)
+        let mtURL = moodToneURL
         let urls = (vectorURL, experienceURL, thoughtURL)
         let write = {
             try? v.write(to: urls.0, options: .atomic)
             if let e = e { try? e.write(to: urls.1, options: .atomic) }
             if let t = t { try? t.write(to: urls.2, options: .atomic) }
+            if let mt = mt { try? mt.write(to: mtURL, options: .atomic) }
         }
         if sync { ioQueue.sync(execute: write) } else { ioQueue.async(execute: write) }
     }
@@ -340,6 +412,7 @@ extension SemanticMemory.Thought {
         } else {
             if let m = mood { s += "User wirkt \(m).\n" }
             if let i = intent { s += i.hasSuffix(".") ? i + "\n" : i + ".\n" }
+            if let o = ownText { s += "Ich würde sagen: „\(o)“ (selbst formuliert, ✍️)\n" }
             if let w = writer { s += "(\(w))\n" }
         }
         s += "\n💾 Erinnerungen:\n"
@@ -368,7 +441,13 @@ extension SemanticMemory.Thought {
             } else {
                 parts.append("Zeit: noch nichts gelernt")
             }
-            s += "\(mark) „\(c.text)“\n    \(parts.joined(separator: " · ")) → \(String(format: "%.2f", c.score))\n"
+            if let t = c.tone {
+                if let f = c.toneFit { parts.append(String(format: "klingt %@, passt zur Stimmung %+.1f", t, f)) }
+                else { parts.append("klingt \(t)") }
+            }
+            if let b = c.boundary { parts.append("🚫 Grenze: \(b)") }
+            let ownMark = c.own == true ? "✍️ " : ""
+            s += "\(mark) \(ownMark)„\(c.text)“\n    \(parts.joined(separator: " · ")) → \(String(format: "%.2f", c.score))\n"
         }
         if chosen > 0 { s += "\n🎲 Diesmal die Nummer \(chosen + 1) probiert, um Neues zu lernen.\n" }
         s += "\n📚 Feedback:\n"

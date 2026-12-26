@@ -1,7 +1,9 @@
-import Foundation
+import UIKit
 
-/// Lets the writing model read your message: how you feel (also from emojis), what you mean,
-/// and what is worth remembering – as short notes in its own words, sorted into categories.
+/// The writing model reads each of your messages: how you feel (also from emojis), what you mean,
+/// a reply in its own words, and what is worth remembering. It also describes once how each stored
+/// sentence sounds. Everything it writes is checked: copies of your text and things that come from
+/// the instructions instead of your message are thrown out.
 final class MemoryWriter {
     static let shared = MemoryWriter()
 
@@ -14,12 +16,16 @@ final class MemoryWriter {
 
     struct Analysis {
         var mood: String?
+        var moodRaw: String?
         var intent: String?
-        var notes: [Note]
+        var reply: String?
+        var notes: [Note] = []
         var raw: String
-        var seconds: Double
+        var seconds: Double = 0
         var error: String?
         var rejected: [String] = []
+
+        init(raw: String) { self.raw = raw }
     }
 
     private static let weekday: DateFormatter = {
@@ -36,103 +42,94 @@ final class MemoryWriter {
         return f
     }()
 
-    /// Never changes, so the model computes it only once.
+    /// Short on purpose: a 350M model gets lost in long rule lists. Never changes, so it is computed once.
     static let fixedPrompt = """
-    Du bist das Gedächtnis einer Chat-App. Du liest eine Nachricht des Users und schreibst kurze Notizen über ihn – in deinen eigenen Worten, nie abgeschrieben.
-    Antworte nur mit JSON in dieser Form:
-    {"stimmung": "…", "anliegen": "…", "erinnerungen": [{"kategorie": "…", "text": "…", "datum": "JJJJ-MM-TT"}]}
-
-    Regeln:
-    - stimmung: wie sich der User gerade fühlt, 1 bis 3 Wörter. Achte auch auf Emojis.
-    - anliegen: ein kurzer Satz, was der User meint oder will. Er beginnt mit "User".
-    - erinnerungen: nur Dinge über den User, die man sich lange merken sollte: Gefühle und Ängste, Erlebnisse, Termine, Grenzen und Wünsche, Vorlieben und Abneigungen, Personen und Tiere in seinem Leben, Fakten über ihn.
-    - Jede Erinnerung ist eine kurze Zusammenfassung in der dritten Person und beginnt mit "User". Kein "ich", "mir", "mein".
-    - kategorie ist genau eins von: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen, Über mich
-    - datum nur, wenn es um einen bestimmten Tag geht. Rechne "heute", "morgen", "übermorgen" und Wochentage mit dem heutigen Datum aus.
-    - Erfinde nichts. Schreib nur auf, was wirklich in der Nachricht steht.
-    - Begrüßungen, Smalltalk und reine Fragen sind keine Erinnerungen. Dann ist "erinnerungen": [].
-
-    Beispiele:
-    Nachricht: "boah mein chef hat mich vor allen angeschrien 😡"
-    {"stimmung": "wütend", "anliegen": "User ärgert sich über seinen Chef.", "erinnerungen": [{"kategorie": "Erlebnisse", "text": "User wurde von seinem Chef vor allen angeschrien"}]}
-    Nachricht: "hey was geht"
-    {"stimmung": "locker", "anliegen": "User begrüßt die KI.", "erinnerungen": []}
-    Nachricht: "ich hasse es wenn man mich unterbricht, mein hund bello ist da besser erzogen 😅"
-    {"stimmung": "genervt", "anliegen": "User mag es nicht, unterbrochen zu werden.", "erinnerungen": [{"kategorie": "Grenzen", "text": "User will nicht unterbrochen werden"}, {"kategorie": "Personen", "text": "User hat einen Hund namens Bello"}]}
+    Du hilfst einer Chat-KI. Lies die Nachricht des Users. Antworte nur mit JSON:
+    {"stimmung": "", "anliegen": "", "antwort": "", "erinnerungen": [{"kategorie": "", "text": "", "datum": ""}]}
+    stimmung: eins von fröhlich, traurig, wütend, gestresst, ängstlich, verliebt, müde, neutral. Achte auf Emojis.
+    anliegen: ein kurzer Satz, was der User meint. Beginnt mit "User".
+    antwort: kurze, freundliche Antwort der KI an den User, mit "du", höchstens 15 Wörter.
+    erinnerungen: nur Wichtiges über den User, sonst []. kategorie: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen oder Über mich. text in eigenen Worten, beginnt mit "User". datum (JJJJ-MM-TT) nur bei einem bestimmten Tag.
+    Schreib nur, was in der Nachricht steht. Erfinde nichts.
+    Beispiel:
+    Nachricht: "puh bin total kaputt 😴"
+    {"stimmung": "müde", "anliegen": "User ist erschöpft.", "antwort": "Oh je, ruh dich gut aus!", "erinnerungen": []}
     """
 
-    /// The part that changes: today's date and your corrections.
-    func dynamicPrompt(now: Date) -> String {
+    /// Changes each time: date, what is already known about you, your corrections.
+    func dynamicPrompt(now: Date, known: [String]) -> String {
         var s = "Heute ist \(MemoryWriter.weekday.string(from: now))."
-        let rejected = UserFacts.shared.rejected.map { "- " + $0 }
-        if !rejected.isEmpty { s += "\nDiese Notizen hat der User gelöscht, schreib keine solchen:\n" + rejected.joined(separator: "\n") }
-        let taught = UserFacts.shared.taught.map { "- " + $0 }
-        if !taught.isEmpty { s += "\nSo hat der User selbst gute Notizen geschrieben:\n" + taught.joined(separator: "\n") }
+        if !known.isEmpty { s += "\nDas weißt du schon über den User:\n" + known.prefix(4).map { "- " + $0 }.joined(separator: "\n") }
+        let rejected = UserFacts.shared.rejected.suffix(3).map { "- " + $0 }
+        if !rejected.isEmpty { s += "\nSolche Notizen will der User nicht:\n" + rejected.joined(separator: "\n") }
         return s
     }
 
-    /// Runs the writing model on your message (only your text, never the AI's). `completion` on the main thread.
-    func analyze(message: String, now: Date, completion: @escaping (Analysis) -> Void) {
+    /// Runs the writing model on your message (only your text). `completion` on the main thread.
+    func analyze(message: String, known: [String] = [], now: Date, completion: @escaping (Analysis) -> Void) {
         let user = "Nachricht: \"\(message.replacingOccurrences(of: "\"", with: "'"))\""
-        WriterService.shared.generate(fixedSystem: MemoryWriter.fixedPrompt, system: dynamicPrompt(now: now),
-                                      user: user, maxTokens: 200) { text, error, seconds in
+        WriterService.shared.generate(fixedSystem: MemoryWriter.fixedPrompt, system: dynamicPrompt(now: now, known: known),
+                                      user: user, maxTokens: 180) { text, error, seconds in
             var a = MemoryWriter.parse(text ?? "", now: now)
             a.seconds = seconds
             if let e = error { a.error = e }
             else if text == nil || a.raw.isEmpty { a.error = "leere Ausgabe" }
-            a.rejected = MemoryWriter.check(&a.notes, message: message)
+            MemoryWriter.check(&a, message: message, known: known)
             completion(a)
         }
     }
 
-    private static let firstPerson: Set<String> = ["ich", "mir", "mich", "mein", "meine", "meinen", "meinem", "meiner", "meins", "wir", "uns", "unser"]
-    /// "User schrieb …" is a quote, not a summary
-    private static let reported: Set<String> = ["schrieb", "schreibt", "sagt", "sagte", "meint", "meinte", "fragt", "fragte", "erwahnt", "erwahnte", "nachricht"]
-    private static let filler: Set<String> = ["user", "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer",
-                                              "und", "oder", "aber", "mit", "von", "vor", "nach", "bei", "auf", "für", "fuer", "über", "ueber",
-                                              "uber", "fur", "hat", "hatte", "ist", "war", "wird", "sich", "seine", "seinen", "seinem", "seiner", "sein",
-                                              "ihm", "ihn", "nicht", "sehr", "auch", "noch", "heute", "gerade"]
+    // MARK: Describing how a sentence sounds
 
-    /// Word stems of the example in the instructions (to catch notes copied from it).
-    private static let promptStems: Set<String> = {
-        let example = fixedPrompt.components(separatedBy: "Beispiele:").last ?? ""
-        return Set(words(example).filter { $0.count >= 3 && !filler.contains($0) }.map { String($0.prefix(4)) })
-            .subtracting(["stim", "anli", "erin", "kate", "text", "nach", "erle", "gren", "pers", "lock", "begr"])
-    }()
+    static let tonePrompt = """
+    Wie klingt dieser Satz? Antworte nur mit einem Wort aus dieser Liste:
+    tröstend, fröhlich, liebevoll, frech, beleidigend, fragend, traurig, neutral
+    """
 
-    private static func words(_ text: String) -> [String] {
-        return TextTools.folded(text).components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
-    }
+    private var tagging = false
 
-    /// Throws out notes that were copied from your message or made up (e.g. taken from the instructions).
-    /// Returns the reasons for the thought.
-    static func check(_ notes: inout [Note], message: String) -> [String] {
-        var out: [String] = []
-        let msgWords = words(message)
-        let msgStems = Set(msgWords.filter { $0.count >= 3 }.map { String($0.prefix(4)) })
-        notes = notes.filter { n in
-            let w = words(n.text)
-            guard w.first == "user" else {
-                out.append("▫️ verworfen (nicht in eigenen Worten): \(n.text)")
-                return false
+    /// Describes up to `count` sentences that have no tone yet (one after another, in the background).
+    func describeSentences(count: Int, then: (() -> Void)? = nil) {
+        guard WriterService.shared.isReady, !tagging else { then?(); return }
+        let todo = SentenceStore.shared.untoned(limit: count)
+        guard !todo.isEmpty else { then?(); return }
+        tagging = true
+        func step(_ i: Int) {
+            guard i < todo.count, WriterService.shared.isReady else {
+                tagging = false
+                NotificationCenter.default.post(name: WriterService.didChange, object: nil)
+                then?()
+                return
             }
-            if w.contains(where: { firstPerson.contains($0) || reported.contains($0) }) {
-                out.append("▫️ verworfen (abgeschrieben): \(n.text)")
-                return false
+            let s = todo[i]
+            WriterService.shared.generate(fixedSystem: MemoryWriter.tonePrompt, system: "",
+                                          user: "Satz: \"\(s.text.prefix(200))\"", maxTokens: 5) { text, _, _ in
+                // unknown answers count as "neutral", so the sentence is not asked again and again
+                let tone = SemanticMemory.match(text, in: SemanticMemory.tones) ?? "neutral"
+                SentenceStore.shared.setTone(id: s.id, tone: tone)
+                step(i + 1)
             }
-            let content = w.filter { $0.count >= 3 && !filler.contains($0) }
-            let stems = content.map { String($0.prefix(4)) }
-            let grounded = stems.filter { msgStems.contains($0) }.count
-            // words that come from the instructions (e.g. the example) and not from your message
-            let leaked = stems.filter { !msgStems.contains($0) && promptStems.contains($0) }.count
-            if leaked >= 2 || (content.count >= 3 && grounded == 0) {
-                out.append("▫️ verworfen (steht so nicht in deiner Nachricht): \(n.text)")
-                return false
-            }
-            return true
         }
-        return out
+        step(0)
     }
+
+    /// While the phone is charging, all sentences get described bit by bit.
+    func describeWhileCharging() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let state = UIDevice.current.batteryState
+        guard state == .charging || state == .full, UIApplication.shared.applicationState == .active else { return }
+        describeSentences(count: 10) { [weak self] in
+            guard !SentenceStore.shared.untoned(limit: 1).isEmpty else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.describeWhileCharging() }
+        }
+    }
+
+    var toneProgress: (done: Int, total: Int) {
+        let texts = SentenceStore.shared.sentences.filter { !$0.isImage }
+        return (texts.filter { $0.tone != nil }.count, texts.count)
+    }
+
+    // MARK: Checking what it wrote
 
     /// Closes brackets and strings of a JSON text that was cut off.
     static func repaired(_ text: String) -> String {
@@ -152,8 +149,78 @@ final class MemoryWriter {
         return out
     }
 
+    private static let firstPerson: Set<String> = ["ich", "mir", "mich", "mein", "meine", "meinen", "meinem", "meiner", "meins", "wir", "uns", "unser"]
+    /// "User schrieb …" is a quote, not a summary
+    private static let reported: Set<String> = ["schrieb", "schreibt", "sagt", "sagte", "meint", "meinte", "fragt", "fragte", "erwahnt", "erwahnte", "nachricht"]
+    private static let filler: Set<String> = ["user", "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer",
+                                              "und", "oder", "aber", "mit", "von", "vor", "nach", "bei", "auf", "für", "fuer", "über", "ueber",
+                                              "uber", "fur", "hat", "hatte", "ist", "war", "wird", "sich", "seine", "seinen", "seinem", "seiner", "sein",
+                                              "ihm", "ihn", "nicht", "sehr", "auch", "noch", "heute", "gerade", "dich", "dir", "du", "dein", "deine",
+                                              "gut", "mal", "so", "es", "oh", "je", "ja", "nein", "wie", "was", "das", "dann", "schon"]
+
+    private static func words(_ text: String) -> [String] {
+        return TextTools.folded(text).components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
+    }
+
+    private static func stems(_ text: String) -> [String] {
+        return words(text).filter { $0.count >= 3 && !filler.contains($0) }.map { String($0.prefix(4)) }
+    }
+
+    /// Word stems that appear in the instructions (the example, the lists) – if a text uses them
+    /// without them being in your message, it came from the instructions.
+    private static let promptStems: Set<String> = {
+        let example = fixedPrompt.components(separatedBy: "Beispiel:").last ?? ""
+        return Set(stems(example))
+    }()
+
+    /// true if `text` takes words from the instructions that are neither in your message nor in what it knows.
+    private static func leaked(_ text: String, allowed: Set<String>) -> Bool {
+        let st = stems(text)
+        let foreign = st.filter { !allowed.contains($0) && promptStems.contains($0) }.count
+        return foreign >= 2 || (st.count >= 3 && foreign * 2 >= st.count)
+    }
+
+    /// Removes everything that was copied from your message or made up; notes why in `rejected`.
+    static func check(_ a: inout Analysis, message: String, known: [String]) {
+        let msgStems = Set(stems(message))
+        let allowed = msgStems.union(known.flatMap { stems($0) })
+        if let i = a.intent, leaked(i, allowed: allowed) {
+            a.rejected.append("▫️ Anliegen verworfen (aus der Anweisung, nicht aus deiner Nachricht): \(i)")
+            a.intent = nil
+        }
+        if let r = a.reply {
+            let w = words(r)
+            if leaked(r, allowed: allowed) {
+                a.rejected.append("▫️ eigene Antwort verworfen (aus der Anweisung): \(r)")
+                a.reply = nil
+            } else if w.contains("user") || TextTools.key(r) == TextTools.key(message) || w.count < 2 || r.count > 200 {
+                a.rejected.append("▫️ eigene Antwort verworfen (unbrauchbar): \(r)")
+                a.reply = nil
+            }
+        }
+        var kept: [Note] = []
+        for n in a.notes {
+            let w = words(n.text)
+            if w.first != "user" {
+                a.rejected.append("▫️ verworfen (nicht in eigenen Worten): \(n.text)")
+            } else if w.contains(where: { firstPerson.contains($0) || reported.contains($0) }) {
+                a.rejected.append("▫️ verworfen (abgeschrieben): \(n.text)")
+            } else if leaked(n.text, allowed: msgStems) {
+                a.rejected.append("▫️ verworfen (steht so nicht in deiner Nachricht): \(n.text)")
+            } else {
+                let st = stems(n.text)
+                if st.count >= 3 && st.filter({ msgStems.contains($0) }).isEmpty {
+                    a.rejected.append("▫️ verworfen (hat nichts mit deiner Nachricht zu tun): \(n.text)")
+                } else {
+                    kept.append(n)
+                }
+            }
+        }
+        a.notes = kept
+    }
+
     static func parse(_ raw: String, now: Date) -> Analysis {
-        var a = Analysis(mood: nil, intent: nil, notes: [], raw: raw.trimmingCharacters(in: .whitespacesAndNewlines), seconds: 0, error: nil, rejected: [])
+        var a = Analysis(raw: raw.trimmingCharacters(in: .whitespacesAndNewlines))
         guard let open = raw.firstIndex(of: "{") else {
             if !a.raw.isEmpty { a.error = "Antwort war kein JSON" }
             return a
@@ -175,8 +242,10 @@ final class MemoryWriter {
             let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
             return t.isEmpty ? nil : t
         }
-        a.mood = str(root["stimmung"])
+        a.moodRaw = str(root["stimmung"])
+        a.mood = SemanticMemory.match(a.moodRaw, in: SemanticMemory.moods)
         a.intent = str(root["anliegen"])
+        a.reply = str(root["antwort"])
         var items: [[String: Any]] = []
         if let list = root["erinnerungen"] as? [[String: Any]] { items = list }
         else if let one = root["erinnerungen"] as? [String: Any] { items = [one] }
@@ -199,6 +268,7 @@ final class MemoryWriter {
         return a
     }
 
+ (merging similar ones by meaning). Returns lines for the thought, on the main thread.
     /// Stores the notes (merging similar ones by meaning). Returns lines for the thought, on the main thread.
     func store(_ a: Analysis, source: String, completion: @escaping ([String], [String]) -> Void) {
         guard !a.notes.isEmpty else {

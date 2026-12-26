@@ -83,8 +83,13 @@ final class MemoryViewController: UITableViewController {
             cell.imageView?.contentMode = .scaleAspectFill
         } else {
             cell.textLabel?.text = s.text
+            // sentences the AI formulated itself are italic
+            cell.textLabel?.font = s.byAI == true ? UIFont.italicSystemFont(ofSize: 17) : UIFont.systemFont(ofSize: 17)
         }
-        cell.detailTextLabel?.text = "\(s.uses)× benutzt · 👍 \(s.up) 👎 \(s.down)"
+        var detail = "\(s.uses)× benutzt · 👍 \(s.up) 👎 \(s.down)"
+        if s.byAI == true { detail = "✍️ selbst formuliert · " + detail }
+        if let t = s.tone { detail += " · klingt \(t)" }
+        cell.detailTextLabel?.text = detail
         cell.accessoryType = .disclosureIndicator
         return cell
     }

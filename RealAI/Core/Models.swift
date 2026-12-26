@@ -137,6 +137,10 @@ struct Sentence: Codable {
     var lastUsed: Date?
     /// Learned time profile (see TimeContext)
     var time: [String: Double]?
+    /// written by the writing model, not by you (shown in italics)
+    var byAI: Bool?
+    /// how it sounds, described once by the writing model (tröstend, frech, …)
+    var tone: String?
 
     var isQuestion: Bool { return text.hasSuffix("?") }
     var isImage: Bool { return image != nil }
@@ -204,12 +208,39 @@ final class SentenceStore {
         let key = TextTools.key(text)
         if let id = idByKey[key], let i = indexByID[id] {
             sentences[i].seen += 1
+            sentences[i].byAI = nil      // you wrote it yourself now
             scheduleSave()
             return (sentences[i], false)
         }
         let s = Sentence(id: UUID().uuidString, text: text, key: key)
         insert(s)
         return (s, true)
+    }
+
+    /// A sentence the writing model formulated itself.
+    func addAI(_ text: String) -> Sentence {
+        let key = TextTools.key(text)
+        if let id = idByKey[key], let i = indexByID[id] { return sentences[i] }
+        var s = Sentence(id: UUID().uuidString, text: text, key: key)
+        s.byAI = true
+        insert(s)
+        return s
+    }
+
+    func setTone(id: String, tone: String) {
+        guard let i = indexByID[id] else { return }
+        sentences[i].tone = tone
+        scheduleSave()
+    }
+
+    /// Text sentences without a tone yet (newest first).
+    func untoned(limit: Int) -> [Sentence] {
+        var out: [Sentence] = []
+        for s in sentences.reversed() where !s.isImage && s.tone == nil {
+            out.append(s)
+            if out.count >= limit { break }
+        }
+        return out
     }
 
     func addImage(_ fileName: String) -> Sentence {
@@ -321,6 +352,7 @@ final class SentenceStore {
         }
         sentences[i].text = t
         sentences[i].key = key
+        sentences[i].tone = nil      // described again by the writing model
         rebuildIndex()
         scheduleSave()
         return true

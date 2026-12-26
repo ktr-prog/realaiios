@@ -208,9 +208,9 @@ final class WriterModel {
         }
     }
 
-    private var cachedPrefix: String?
-    private var cachedState: [UInt8] = []
-    private var cachedCount = 0
+    /// computed states of fixed instructions (at most two: reading messages, describing sentences)
+    private var cache: [String: (state: [UInt8], count: Int)] = [:]
+    private var cacheOrder: [String] = []
 
     /// One chat turn → the model's answer (greedy). `fixedSystem` never changes, so its computed state
     /// is kept and only `system` (date, known notes) and `user` are computed each time.
@@ -223,9 +223,9 @@ final class WriterModel {
         llama_memory_clear(mem, true)
         var pos = 0
         var restored = false
-        if cachedPrefix == prefix, !cachedState.isEmpty {
-            let n = cachedState.withUnsafeBufferPointer { llama_state_seq_set_data(ctx, $0.baseAddress, $0.count, 0) }
-            if n > 0 { pos = cachedCount; restored = true } else { llama_memory_clear(mem, true) }
+        if let c = cache[prefix], !c.state.isEmpty {
+            let n = c.state.withUnsafeBufferPointer { llama_state_seq_set_data(ctx, $0.baseAddress, $0.count, 0) }
+            if n > 0 { pos = c.count; restored = true } else { llama_memory_clear(mem, true) }
         }
         if !restored {
             let pt = tokenize(prefix)
@@ -235,9 +235,10 @@ final class WriterModel {
             var buf = [UInt8](repeating: 0, count: size)
             let got = buf.withUnsafeMutableBufferPointer { llama_state_seq_get_data(ctx, $0.baseAddress, size, 0) }
             if got > 0 {
-                cachedState = Array(buf.prefix(got))
-                cachedPrefix = prefix
-                cachedCount = pt.count
+                cache[prefix] = (Array(buf.prefix(got)), pt.count)
+                cacheOrder.removeAll { $0 == prefix }
+                cacheOrder.append(prefix)
+                while cacheOrder.count > 2 { cache[cacheOrder.removeFirst()] = nil }
             }
         }
         var tokens = tokenize(rest)
