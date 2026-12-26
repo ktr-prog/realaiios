@@ -268,7 +268,6 @@ final class MemoryWriter {
         return a
     }
 
- (merging similar ones by meaning). Returns lines for the thought, on the main thread.
     /// Stores the notes (merging similar ones by meaning). Returns lines for the thought, on the main thread.
     func store(_ a: Analysis, source: String, completion: @escaping ([String], [String]) -> Void) {
         guard !a.notes.isEmpty else {
