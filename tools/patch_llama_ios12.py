@@ -148,3 +148,48 @@ t = must_replace(t, '''    ggml_tensor * inp_per_layer;
     // mixed ubatch''', src.name)
 src.write_text(t)
 print("patch_llama_ios12: Gemma 4 side file OK")
+
+# 5. Map the model into address space the app reserved right at launch (before it got fragmented),
+#    and give it back as a reservation instead of freeing it, so a later reload fits again.
+mm = pathlib.Path(sys.argv[1]) / "src" / "llama-mmap.cpp"
+t = mm.read_text()
+helper = r'''
+#if defined(_POSIX_MAPPED_FILES)
+#include <cstdio>
+// "LLAMA_MMAP_RESERVED=<address>:<size>" is set by the iOS app (PROT_NONE reservation made at launch).
+static bool llama_reserved_range(void ** base, size_t * size) {
+    const char * r = getenv("LLAMA_MMAP_RESERVED");
+    void * b = nullptr;
+    size_t s = 0;
+    if (!r || sscanf(r, "%p:%zu", &b, &s) != 2 || !b || !s) { return false; }
+    *base = b;
+    *size = s;
+    return true;
+}
+
+static int llama_release_range(void * p, size_t len) {
+    void * b; size_t s;
+    if (llama_reserved_range(&b, &s) && (char *) p >= (char *) b && (char *) p + len <= (char *) b + s) {
+        void * r = mmap(p, len, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+        return r == MAP_FAILED ? -1 : 0;
+    }
+    return munmap(p, len);
+}
+#endif
+
+struct llama_mmap::impl {'''
+t = must_replace(t, "\nstruct llama_mmap::impl {", helper, mm.name)
+t = must_replace(t, "        addr = mmap(NULL, file->size(), PROT_READ, flags, fd, 0);\n",
+    "        addr = MAP_FAILED;\n"
+    "        {\n"
+    "            void * rb; size_t rs;\n"
+    "            if (llama_reserved_range(&rb, &rs) && rs >= file->size()) {\n"
+    "                addr = mmap(rb, file->size(), PROT_READ, flags | MAP_FIXED, fd, 0);\n"
+    "            }\n"
+    "        }\n"
+    "        if (addr == MAP_FAILED) { addr = mmap(NULL, file->size(), PROT_READ, flags, fd, 0); }\n", mm.name)
+t = must_replace(t, "        if (munmap(next_page_start, len)) {", "        if (llama_release_range(next_page_start, len)) {", mm.name)
+t = must_replace(t, "            if (munmap((char *) addr + frag.first, frag.second - frag.first)) {",
+                 "            if (llama_release_range((char *) addr + frag.first, frag.second - frag.first)) {", mm.name)
+mm.write_text(t)
+print("patch_llama_ios12: reserved mapping OK")

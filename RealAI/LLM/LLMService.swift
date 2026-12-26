@@ -137,6 +137,9 @@ final class LLMService: NSObject, URLSessionDownloadDelegate {
                     }
                 }
                 try? FileManager.default.removeItem(at: LLMService.stateURL)
+                #if HAVE_LLAMA
+                _ = kai_reserve_for_file(url.path)   // try right away; a restart gives the best chance
+                #endif
             } catch let e {
                 error = e.localizedDescription
             }

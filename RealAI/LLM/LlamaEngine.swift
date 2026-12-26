@@ -50,12 +50,17 @@ func probeMapping(_ url: URL) -> String? {
     var st = stat()
     guard fstat(fd, &st) == 0 else { return "Dateigröße unbekannt." }
     let size = Int(st.st_size)
+    #if HAVE_LLAMA
+    // llama.cpp maps into the reservation made at launch, so a fresh block is not needed
+    if kai_reserve_for_file(url.path) == 1 && kai_reserved_size() >= size { return nil }
+    #endif
     let p = mmap(nil, size, PROT_READ, MAP_PRIVATE, fd, 0)
     if p == MAP_FAILED {
         let gb = String(format: "%.1f", Double(size) / 1_073_741_824)
         let reason = String(cString: strerror(errno))
         return "iOS erlaubt der App nicht, die \(gb)-GB-Datei einzublenden (\(reason)). " +
-               "Größter freier Block gerade: \(String(format: "%.2f", largestMappableGB())) GB. Nimm eine kleinere Modelldatei."
+               "Größter freier Block gerade: \(String(format: "%.2f", largestMappableGB())) GB. " +
+               "Schließ die App einmal ganz (aus dem App-Umschalter wischen) und öffne sie neu – beim Start wird der Platz reserviert."
     }
     munmap(p, size)
     return nil
