@@ -34,6 +34,15 @@ if [ "$MODE" = "ohne Sprachmodell" ]; then
   build project-nollm.yml build-fallback.log || { echo "::error::Build failed"; exit 1; }
 fi
 
+BIN=build/Build/Products/Release-iphoneos/RealAI.app/RealAI
+echo "---- iOS 12 check ----"
+otool -l "$BIN" | grep -A4 -E "LC_VERSION_MIN_IPHONEOS|LC_BUILD_VERSION" | grep -E "version|minos" | head -2
+if nm -um "$BIN" | grep -E "__fs10filesystem|filesystem_error"; then
+  echo "::error::App binary still uses std::filesystem (iOS 13+) - it would crash on iOS 12"
+  exit 1
+fi
+echo "no std::filesystem symbols"
+
 rm -rf Payload RealAI.ipa
 mkdir -p Payload
 cp -R build/Build/Products/Release-iphoneos/RealAI.app Payload/
