@@ -6,11 +6,26 @@ import Foundation
 final class UserFacts {
     static let shared = UserFacts()
 
-    static let categories = ["Gefühle", "Erlebnisse", "Termine", "Grenzen", "Vorlieben", "Personen", "Über mich"]
-    static let icons: [String: String] = ["Gefühle": "💛", "Erlebnisse": "📸", "Termine": "📅", "Grenzen": "🚫",
-                                          "Vorlieben": "⭐️", "Personen": "👥", "Über mich": "🙂"]
+    static let categories = ["Gefühle", "Erlebnisse", "Termine", "Geburtstage", "Vorhaben", "Grenzen", "Vorlieben", "Personen", "Über mich"]
+    static let icons: [String: String] = ["Gefühle": "💛", "Erlebnisse": "📸", "Termine": "📅", "Geburtstage": "🎂", "Vorhaben": "🎯",
+                                          "Grenzen": "🚫", "Vorlieben": "⭐️", "Personen": "👥", "Über mich": "🙂"]
+
+    /// Birthdays come back every year.
+    static func isYearly(_ f: Fact) -> Bool { return f.category == "Geburtstage" }
+
+    /// true if the note's date falls on `day` (birthdays: same day and month in any year).
+    static func falls(_ f: Fact, on day: Date) -> Bool {
+        guard let d = f.eventDate, f.monthOnly != true else { return false }
+        let cal = Calendar.current
+        if isYearly(f) {
+            return cal.component(.day, from: d) == cal.component(.day, from: day) && cal.component(.month, from: d) == cal.component(.month, from: day)
+        }
+        return cal.isDate(d, inSameDayAs: day)
+    }
 
     struct Fact: Codable {
+        /// stable id: the thought shows the memory itself (live), not a copy
+        var id: String?
         var category: String
         var value: String
         /// when it was noted (last updated)
@@ -30,6 +45,12 @@ final class UserFacts {
         /// "14.02.2027", "14.02.2027, 09:30" or "Februar 2027"
         var dateLabel: String? {
             guard let d = eventDate else { return nil }
+            if category == "Geburtstage" {
+                let f = DateFormatter()
+                f.locale = Locale(identifier: "de_DE")
+                f.dateFormat = "d. MMMM"
+                return "jedes Jahr am " + f.string(from: d)
+            }
             return UserFacts.label(d, monthOnly: monthOnly == true, hasTime: eventHasTime == true)
         }
     }
@@ -60,6 +81,7 @@ final class UserFacts {
             try? FileManager.default.removeItem(at: Paths.documents.appendingPathComponent(old))
         }
         if let d = try? Data(contentsOf: fileURL), let f = try? JSONDecoder().decode([Fact].self, from: d) { facts = f }
+        for i in facts.indices where facts[i].id == nil { facts[i].id = UUID().uuidString }
         if let d = try? Data(contentsOf: correctionsURL), let c = try? JSONDecoder().decode(Corrections.self, from: d) {
             rejected = c.rejected
             taught = c.taught
@@ -73,7 +95,9 @@ final class UserFacts {
         let hints: [(String, [String])] = [
             ("Gefühle", ["gefuhl", "gefuehl", "stimmung", "emotion", "angst", "sorge", "feel"]),
             ("Erlebnisse", ["erleb", "event", "aktivit", "ereignis", "tag"]),
-            ("Termine", ["termin", "plan", "datum", "date", "appointment"]),
+            ("Geburtstage", ["geburt", "birthday", "bday"]),
+            ("Vorhaben", ["vorhab", "plan", "ziel", "will", "vorsatz"]),
+            ("Termine", ["termin", "datum", "date", "appointment"]),
             ("Grenzen", ["grenz", "wunsch", "regel", "boundar", "nicht"]),
             ("Vorlieben", ["vorlieb", "mag", "hobby", "like", "interess"]),
             ("Personen", ["person", "famil", "freund", "tier", "people"]),
@@ -84,6 +108,11 @@ final class UserFacts {
 
     enum AddResult { case new, merged, same }
 
+    func fact(id: String) -> Fact? { return facts.first { $0.id == id } }
+
+    /// id of the note added or found by the last `add`
+    private(set) var lastID: String?
+
     /// Adds a note, or merges it into a very similar one of the same category.
     @discardableResult
     func add(category: String, text: String, eventDate: Date?, hasTime: Bool, monthOnly: Bool = false,
@@ -91,11 +120,14 @@ final class UserFacts {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = TextTools.folded(value)
         if let i = facts.firstIndex(where: { TextTools.folded($0.value) == key }) {
+            lastID = facts[i].id
             facts[i].date = Date()
             save()
             return .same
         }
         var f = Fact(category: category, value: value, date: Date())
+        f.id = UUID().uuidString
+        lastID = f.id
         f.eventDate = eventDate
         f.eventHasTime = eventDate == nil ? nil : hasTime
         f.monthOnly = eventDate != nil && monthOnly ? true : nil
@@ -103,7 +135,7 @@ final class UserFacts {
         f.reason = reason
         var result = AddResult.new
         if let v = vector,
-           let i = facts.firstIndex(where: { $0.category == category && ($0.vector.map { SemanticMemory.dot($0, v) } ?? 0) > 0.93 }) {
+           let i = facts.firstIndex(where: { $0.category == category && ($0.vector.map { SemanticMemory.dot($0, v) } ?? 0) > 0.975 }) {
             f.merged = (facts[i].merged ?? 0) + 1
             if f.eventDate == nil {
                 f.eventDate = facts[i].eventDate
@@ -163,9 +195,9 @@ final class UserFacts {
         }
         var out = scored.sorted { $0.0 > $1.0 }.prefix(limit).map { $0.1 }
         let cal = Calendar.current
+        let tomorrow = cal.date(byAdding: .day, value: 1, to: now) ?? now
         for f in facts where f.eventDate != nil && f.monthOnly != true && !out.contains(where: { $0.value == f.value }) {
-            let days = cal.dateComponents([.day], from: cal.startOfDay(for: now), to: cal.startOfDay(for: f.eventDate!)).day ?? 99
-            if days >= 0 && days <= 1 { out.append(f) }
+            if UserFacts.falls(f, on: now) || UserFacts.falls(f, on: tomorrow) { out.append(f) }
         }
         return Array(out.prefix(limit + 2))
     }

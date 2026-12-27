@@ -97,8 +97,8 @@ final class MemoryWriter {
     stimmung: eins von fröhlich, traurig, wütend, gestresst, ängstlich, verliebt, müde, neutral. Achte auf Emojis.
     anliegen: ein kurzer Satz, was der User meint. Beginnt mit "User".
     antworten: zwei verschiedene kurze, freundliche Antworten, die die KI auf die Nachricht geben könnte, mit "du", je höchstens 15 Wörter.
-    erinnerungen: nur Wichtiges über den User aus der Nachricht, sonst []. kategorie: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen oder Über mich.
-    text: eine kurze, vollständige Notiz in eigenen Worten mit allen Details (was, wer, wann, wo). Beginnt mit "User". Zeitangaben gehören mit in den text.
+    erinnerungen: nur Wichtiges über den User aus der Nachricht, sonst []. kategorie: Gefühle, Erlebnisse, Termine, Geburtstage, Vorhaben, Grenzen, Vorlieben, Personen oder Über mich.
+    text: eine kurze, vollständige Notiz in eigenen Worten mit allen Details (was, wer, wann, wo). Beginnt mit "User" oder dem Namen der Person, um die es geht. Zeitangaben gehören mit in den text.
     datum: genau die Zeitangabe aus der Nachricht, z. B. "heute", "morgen", ein Wochentag, ein Datum oder ein Monat. Ohne Zeitangabe leer.
     rueckfrage: wenn bei einer Erinnerung etwas Wichtiges fehlt (z. B. wann oder mit wem), eine kurze Frage an den User mit "du". Sonst leer.
     Schreib nur, was in der Nachricht steht. Erfinde nichts.
@@ -210,7 +210,6 @@ final class MemoryWriter {
 
     /// Merges memories that mean the same, describes a few sentences, renews the profile when there is news.
     func upkeep() {
-        UserFacts.shared.mergeSimilar()
         describeSentences(count: 3) { [weak self] in
             guard let self = self else { return }
             let n = UserFacts.shared.facts.count
@@ -339,10 +338,15 @@ final class MemoryWriter {
     }()
 
     /// true if `text` takes words from the instructions that are neither in your message nor in what it knows.
-    private static func leaked(_ text: String, allowed: Set<String>) -> Bool {
+    /// Words of the examples that are too general to tell anything (a "Termin" is a Termin)
+    private static let generic: Set<String> = ["term", "viel", "muss", "hast", "tota", "dich", "angs"]
+
+    private static func leaked(_ text: String, allowed: Set<String>, strict: Bool = false) -> Bool {
         let st = stems(text)
-        let foreign = st.filter { !allowed.contains($0) && promptStems.contains($0) }.count
-        return foreign >= 2 || (st.count >= 3 && foreign * 2 >= st.count)
+        let foreign = st.filter { !allowed.contains($0) && promptStems.contains($0) }
+        // memories: a single word from the examples (e.g. "Zahnarzt" when you wrote "Friseur") is enough
+        if strict { return foreign.contains { !generic.contains($0) } }
+        return foreign.count >= 2 || (st.count >= 3 && foreign.count * 2 >= st.count)
     }
 
     /// Removes everything that was copied from your message or made up; notes why in `rejected`.
@@ -378,11 +382,9 @@ final class MemoryWriter {
                 }
             }
             let w = words(n.text)
-            if w.first != "user" {
-                a.rejected.append("▫️ verworfen (nicht in eigenen Worten): \(n.text)")
-            } else if w.contains(where: { firstPerson.contains($0) || reported.contains($0) }) {
+            if w.contains(where: { firstPerson.contains($0) || reported.contains($0) }) {
                 a.rejected.append("▫️ verworfen (abgeschrieben): \(n.text)")
-            } else if leaked(n.text, allowed: msgStems) {
+            } else if leaked(n.text, allowed: msgStems, strict: true) {
                 a.rejected.append("▫️ verworfen (steht so nicht in deiner Nachricht): \(n.text)")
             } else {
                 let st = stems(n.text)
@@ -487,14 +489,12 @@ final class MemoryWriter {
                 if let d = n.date { when = " (" + UserFacts.label(d, monthOnly: n.monthOnly, hasTime: n.hasTime) + ")" }
                 switch UserFacts.shared.add(category: n.category, text: n.text, eventDate: n.date, hasTime: n.hasTime,
                                             monthOnly: n.monthOnly, vector: v, reason: "aus „\(source.prefix(80))“") {
-                case .new:
-                    lines.append("✅ \(icon) \(n.category): \(n.text)\(when)")
-                    saved.append(n.text)
-                case .merged:
-                    lines.append("🔁 \(icon) \(n.category): \(n.text)\(when) – mit einer ähnlichen Erinnerung zusammengefasst")
+                case .new, .merged:
+                    // the thought refers to the memory itself, so it always shows what is really stored
+                    if let id = UserFacts.shared.lastID { lines.append("@fact:" + id) } else { lines.append("✅ \(icon) \(n.category): \(n.text)\(when)") }
                     saved.append(n.text)
                 case .same:
-                    lines.append("▫️ \(n.text) – wusste ich schon")
+                    if let id = UserFacts.shared.lastID { lines.append("@fact:" + id) } else { lines.append("▫️ \(n.text) – wusste ich schon") }
                 }
             }
         }

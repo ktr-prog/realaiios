@@ -69,6 +69,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "⚙️", style: .plain, target: self, action: #selector(openSettings))
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(title: "🧠", style: .plain, target: self, action: #selector(openMemory)),
+            UIBarButtonItem(title: "📅", style: .plain, target: self, action: #selector(openCalendar)),
 
         ]
         navigationItem.backBarButtonItem = UIBarButtonItem(title: "Chat", style: .plain, target: nil, action: nil)
@@ -294,6 +295,11 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     @objc private func openMemory() {
         field.resignFirstResponder()
         navigationController?.pushViewController(MemoryHomeViewController(), animated: true)
+    }
+
+    @objc private func openCalendar() {
+        field.resignFirstResponder()
+        navigationController?.pushViewController(CalendarViewController(), animated: true)
     }
 
     // MARK: Table

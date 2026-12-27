@@ -22,14 +22,16 @@ final class ChatEngine {
     func learn(from raw: String, afterAI lastAI: String?, date: Date) -> [LearnedSegment] {
         var out: [LearnedSegment] = []
         var linked = false
-        for seg in TextTools.segments(from: raw) {
-            let result = store.add(seg.text)
+        // one message stays one message (a full stop does not split it)
+        let whole = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for text in whole.isEmpty ? [] : [whole] {
+            let result = store.add(text)
             store.learnTime(id: result.sentence.id, date: date, delta: 0.3)
             if !linked, let ai = lastAI {
                 store.link(from: ai, to: result.sentence.id, delta: 0.6)
                 linked = true
             }
-            out.append(LearnedSegment(text: seg.text, sentence: result.sentence))
+            out.append(LearnedSegment(text: text, sentence: result.sentence))
         }
         return out
     }

@@ -496,7 +496,13 @@ extension SemanticMemory.Thought {
         }
         s += "\n💾 Erinnerungen:\n"
         if let r = remembered, !r.isEmpty {
-            s += r.joined(separator: "\n") + "\n"
+            // "@fact:<id>" = the memory as it is stored now (edited or deleted in the memory vault)
+            s += r.map { line -> String in
+                guard line.hasPrefix("@fact:") else { return line }
+                guard let f = UserFacts.shared.fact(id: String(line.dropFirst(6))) else { return "🗑 (inzwischen gelöscht)" }
+                let icon = UserFacts.icons[f.category] ?? "•"
+                return "✅ \(icon) \(f.category): \(UserFacts.display(f.value))" + (f.dateLabel.map { " (\($0))" } ?? "")
+            }.joined(separator: "\n") + "\n"
         } else {
             s += mood == nil && intent == nil ? "– keine (ohne Schreib-Modell merke ich mir nichts)\n" : "– nichts, was ich mir merken müsste\n"
         }
