@@ -114,7 +114,7 @@ final class FactsViewController: UITableViewController {
         cell.textLabel?.numberOfLines = 0
         cell.textLabel?.text = f.value
         var parts: [String] = []
-        if let d = f.eventDate { parts.append("📅 " + ChatDates.header(d)) }
+        if let d = f.dateLabel { parts.append("📅 " + d) }
         parts.append("notiert " + ChatDates.header(f.date))
         if let m = f.merged, m > 0 { parts.append("\(m + 1)× erzählt") }
         if let r = f.reason { parts.append(r) }

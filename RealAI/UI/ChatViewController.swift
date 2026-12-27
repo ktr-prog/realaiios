@@ -69,7 +69,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "⚙️", style: .plain, target: self, action: #selector(openSettings))
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(title: "🧠", style: .plain, target: self, action: #selector(openMemory)),
-            UIBarButtonItem(title: "💭", style: .plain, target: self, action: #selector(openThoughts))
+            UIBarButtonItem(title: "💭", style: .plain, target: self, action: #selector(openThoughts)),
+            UIBarButtonItem(title: "📅", style: .plain, target: self, action: #selector(openCalendar))
         ]
         navigationItem.backBarButtonItem = UIBarButtonItem(title: "Chat", style: .plain, target: nil, action: nil)
 
@@ -294,6 +295,11 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     @objc private func openMemory() {
         field.resignFirstResponder()
         navigationController?.pushViewController(MemoryViewController(), animated: true)
+    }
+
+    @objc private func openCalendar() {
+        field.resignFirstResponder()
+        navigationController?.pushViewController(CalendarViewController(), animated: true)
     }
 
     @objc private func openThoughts() {
@@ -619,7 +625,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             let mem = SemanticMemory.shared
             // what it already knows about you that fits this message (so its own reply can use it)
             let known = ChatViewController.average(context.compactMap { mem.vector($0) })
-                .map { UserFacts.shared.recall(situation: $0, now: Date()).map { $0.value } } ?? []
+                .map { UserFacts.shared.recall(situation: $0, now: Date()).map { f in f.dateLabel.map { "\(f.value) (\($0))" } ?? f.value } } ?? []
             MemoryWriter.shared.analyze(message: message, known: known, now: Date()) { [weak self] a in
                 turn.analysis = a
                 MemoryWriter.shared.store(a, source: message) { lines, saved in
@@ -653,6 +659,18 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
+    /// Sentences of the last `n` AI replies: they are not in the draw (no repeats within 5 replies).
+    private func recentAISentences(_ n: Int) -> Set<String> {
+        var out = Set<String>()
+        var count = 0
+        for m in log.messages.reversed() where m.kind == .ai {
+            if let sid = m.sentenceID { out.insert(sid) }
+            count += 1
+            if count >= n { break }
+        }
+        return out
+    }
+
     private func meaningReplyStep(query: String, context: [String], token: Int, answered: String?, before: String?, turn: Turn) {
         do {
             let mem = SemanticMemory.shared
@@ -682,14 +700,15 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             let recalled = UserFacts.shared.recall(situation: q, now: Date())
                 .map { f -> (String, [Float]) in
                     var label = "\(UserFacts.icons[f.category] ?? "•") \(f.value)"
-                    if let d = f.eventDate { label += " (" + ChatDates.header(d) + ")" }
+                    if let d = f.dateLabel { label += " (" + d + ")" }
                     return (label, f.vector ?? q)
                 }
             let boundaries = UserFacts.shared.facts.filter { $0.category == "Grenzen" }.map { $0.value }
             guard let result = mem.choose(message: query, messageVector: q, situation: situation,
                                           exclude: Set(context), isQuestion: isQuestion, date: Date(),
                                           remembered: [], recalled: recalled,
-                                          mood: turn.analysis?.mood, boundaries: boundaries, ownID: turn.ownID) else {
+                                          mood: turn.analysis?.mood, boundaries: boundaries, ownID: turn.ownID,
+                                          recent: self.recentAISentences(5)) else {
                 self.setTyping(false)
                 self.appendNote("Ich kenne noch keine Sätze, die ich sagen könnte. Schreib mir mehr.")
                 return
@@ -743,7 +762,33 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         appendMessage(ChatMessage(kind: .note, text: text))
     }
 
-    // MARK: Voting
+    // MARK: Voting (swipe right = fits, swipe left = does not fit)
+
+    private func swipeAction(at indexPath: IndexPath, value: Int) -> UISwipeActionsConfiguration? {
+        let none = UISwipeActionsConfiguration(actions: [])
+        guard indexPath.row < log.messages.count else { return none }
+        let m = log.messages[indexPath.row]
+        guard m.kind == .ai, let sid = m.sentenceID, store.sentence(sid) != nil else { return none }
+        let undo = m.vote == value
+        let title = undo ? "Zurück" : (value == 1 ? "Passt" : "Passt nicht")
+        let action = UIContextualAction(style: .normal, title: title) { [weak self] _, _, done in
+            self?.vote(messageID: m.id, value: value)
+            done(true)
+        }
+        action.backgroundColor = value == 1 ? UIColor(red: 0.2, green: 0.65, blue: 0.35, alpha: 1)
+                                            : UIColor(red: 0.85, green: 0.25, blue: 0.25, alpha: 1)
+        let config = UISwipeActionsConfiguration(actions: [action])
+        config.performsFirstActionWithFullSwipe = true
+        return config
+    }
+
+    func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        return swipeAction(at: indexPath, value: 1)
+    }
+
+    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
+        return swipeAction(at: indexPath, value: -1)
+    }
 
     private func vote(messageID: String, value: Int) {
         guard let index = log.index(of: messageID) else { return }
@@ -768,6 +813,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         let current = log.messages[i].userReaction
         let sheet = UIAlertController(title: nil, message: "Reaktion", preferredStyle: .actionSheet)
         let msg = log.messages[i]
+        if msg.kind == .ai, let tid = msg.thoughtID, SemanticMemory.shared.thought(tid) != nil {
+            sheet.addAction(UIAlertAction(title: "💭 Gedankengang", style: .default) { [weak self] _ in
+                guard let t = SemanticMemory.shared.thought(tid) else { return }
+                self?.navigationController?.pushViewController(ThoughtDetailViewController(thought: t), animated: true)
+            })
+        }
         if msg.kind == .user, msg.imageName == nil, msg.sentenceID != nil {
             sheet.addAction(UIAlertAction(title: "✏️ Bearbeiten", style: .default) { [weak self] _ in
                 self?.editUserMessage(messageID)

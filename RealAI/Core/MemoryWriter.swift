@@ -12,6 +12,7 @@ final class MemoryWriter {
         var text: String
         var date: Date?
         var hasTime: Bool
+        var monthOnly = false
     }
 
     struct Analysis {
@@ -35,6 +36,39 @@ final class MemoryWriter {
         return f
     }()
 
+    static let months = ["januar", "februar", "marz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember"]
+
+    /// Reads the date the model wrote: "2027-02-14", "14.02.2027", "14.02.", "2027-02" or just "Februar".
+    /// Returns the date and whether only the month is known. A month that has passed means next year.
+    static func parseDate(_ raw: String, now: Date) -> (Date, Bool)? {
+        let cal = Calendar.current
+        let t = TextTools.folded(raw).replacingOccurrences(of: "ae", with: "a").trimmingCharacters(in: .whitespaces)
+        if let d = isoDay.date(from: String(t.prefix(10))) { return (d, false) }
+        let nums = t.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap { Int($0) }
+        let thisYear = cal.component(.year, from: now)
+        let thisMonth = cal.component(.month, from: now)
+        func make(_ y: Int, _ m: Int, _ d: Int) -> Date? {
+            return cal.date(from: DateComponents(year: y, month: m, day: d))
+        }
+        if t.contains("."), nums.count >= 2, (1...31).contains(nums[0]), (1...12).contains(nums[1]) {
+            var y = nums.count >= 3 ? nums[2] : thisYear
+            if y < 100 { y += 2000 }
+            if nums.count < 3, nums[1] < thisMonth { y += 1 }
+            if let d = make(y, nums[1], nums[0]) { return (d, false) }
+        }
+        if t.contains("-"), nums.count == 2, nums[0] > 1900, (1...12).contains(nums[1]), let d = make(nums[0], nums[1], 1) {
+            return (d, true)
+        }
+        for (i, name) in months.enumerated() where t.contains(name) {
+            let m = i + 1
+            var y = nums.first(where: { $0 > 1900 }) ?? thisYear
+            if nums.first(where: { $0 > 1900 }) == nil && m < thisMonth { y += 1 }
+            if let day = nums.first(where: { (1...31).contains($0) }), let d = make(y, m, day) { return (d, false) }
+            if let d = make(y, m, 1) { return (d, true) }
+        }
+        return nil
+    }
+
     private static let isoDay: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -49,11 +83,13 @@ final class MemoryWriter {
     stimmung: eins von fröhlich, traurig, wütend, gestresst, ängstlich, verliebt, müde, neutral. Achte auf Emojis.
     anliegen: ein kurzer Satz, was der User meint. Beginnt mit "User".
     antwort: kurze, freundliche Antwort der KI an den User, mit "du", höchstens 15 Wörter.
-    erinnerungen: nur Wichtiges über den User, sonst []. kategorie: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen oder Über mich. text in eigenen Worten, beginnt mit "User". datum (JJJJ-MM-TT) nur bei einem bestimmten Tag.
+    erinnerungen: nur Wichtiges über den User, sonst []. kategorie: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen oder Über mich. text in eigenen Worten, beginnt mit "User". Zeitangaben (Tag, Wochentag, Monat, Uhrzeit) gehören immer mit in den text. datum: JJJJ-MM-TT bei einem bestimmten Tag, nur den Monatsnamen wenn kein Tag genannt ist, sonst leer.
     Schreib nur, was in der Nachricht steht. Erfinde nichts.
-    Beispiel:
+    Beispiele:
     Nachricht: "puh bin total kaputt 😴"
     {"stimmung": "müde", "anliegen": "User ist erschöpft.", "antwort": "Oh je, ruh dich gut aus!", "erinnerungen": []}
+    Nachricht: "im märz zieh ich endlich um 🥳"
+    {"stimmung": "fröhlich", "anliegen": "User freut sich auf den Umzug.", "antwort": "Wie cool, wohin geht's?", "erinnerungen": [{"kategorie": "Termine", "text": "User zieht im März um", "datum": "März"}]}
     """
 
     /// Changes each time: date, what is already known about you, your corrections.
@@ -178,7 +214,7 @@ final class MemoryWriter {
     /// Word stems that appear in the instructions (the example, the lists) – if a text uses them
     /// without them being in your message, it came from the instructions.
     private static let promptStems: Set<String> = {
-        let example = fixedPrompt.components(separatedBy: "Beispiel:").last ?? ""
+        let example = fixedPrompt.components(separatedBy: "Beispiele:").last ?? ""
         return Set(stems(example))
     }()
 
@@ -263,7 +299,11 @@ final class MemoryWriter {
             guard let text = str(item["text"]), text.count >= 6 else { continue }
             var date: Date?
             var hasTime = false
-            if let d = str(item["datum"]), let parsed = isoDay.date(from: String(d.prefix(10))) { date = parsed }
+            var monthOnly = false
+            if let d = str(item["datum"]), let parsed = MemoryWriter.parseDate(d, now: now) {
+                date = parsed.0
+                monthOnly = parsed.1
+            }
             if let t = str(item["uhrzeit"]) {
                 let parts = t.split(separator: ":").compactMap { Int($0) }
                 if parts.count >= 1, (0...23).contains(parts[0]) {
@@ -272,7 +312,9 @@ final class MemoryWriter {
                     hasTime = true
                 }
             }
-            a.notes.append(Note(category: UserFacts.category(str(item["kategorie"]) ?? ""), text: text, date: date, hasTime: hasTime))
+            var note = Note(category: UserFacts.category(str(item["kategorie"]) ?? ""), text: text, date: date, hasTime: hasTime)
+            note.monthOnly = monthOnly && !hasTime
+            a.notes.append(note)
         }
         return a
     }
@@ -291,9 +333,9 @@ final class MemoryWriter {
                 let v = i < vectors.count ? vectors[i] : nil
                 let icon = UserFacts.icons[n.category] ?? "•"
                 var when = ""
-                if let d = n.date { when = " (" + ChatDates.header(d) + ")" }
+                if let d = n.date { when = " (" + UserFacts.label(d, monthOnly: n.monthOnly, hasTime: n.hasTime) + ")" }
                 switch UserFacts.shared.add(category: n.category, text: n.text, eventDate: n.date, hasTime: n.hasTime,
-                                            vector: v, reason: "aus „\(source.prefix(80))“") {
+                                            monthOnly: n.monthOnly, vector: v, reason: "aus „\(source.prefix(80))“") {
                 case .new:
                     lines.append("✅ \(icon) \(n.category): \(n.text)\(when)")
                     saved.append(n.text)

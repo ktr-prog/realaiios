@@ -24,6 +24,21 @@ final class UserFacts {
         var reason: String?
         /// how often it was merged with a similar note
         var merged: Int?
+        /// only the month is known ("im Februar")
+        var monthOnly: Bool?
+
+        /// "14.02.2027", "14.02.2027, 09:30" or "Februar 2027"
+        var dateLabel: String? {
+            guard let d = eventDate else { return nil }
+            return UserFacts.label(d, monthOnly: monthOnly == true, hasTime: eventHasTime == true)
+        }
+    }
+
+    static func label(_ d: Date, monthOnly: Bool, hasTime: Bool) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.dateFormat = monthOnly ? "LLLL yyyy" : (hasTime ? "EEEE, dd.MM.yyyy, HH:mm" : "EEEE, dd.MM.yyyy")
+        return f.string(from: d)
     }
 
     private(set) var facts: [Fact] = []
@@ -71,7 +86,8 @@ final class UserFacts {
 
     /// Adds a note, or merges it into a very similar one of the same category.
     @discardableResult
-    func add(category: String, text: String, eventDate: Date?, hasTime: Bool, vector: [Float]?, reason: String?) -> AddResult {
+    func add(category: String, text: String, eventDate: Date?, hasTime: Bool, monthOnly: Bool = false,
+             vector: [Float]?, reason: String?) -> AddResult {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = TextTools.folded(value)
         if let i = facts.firstIndex(where: { TextTools.folded($0.value) == key }) {
@@ -82,13 +98,18 @@ final class UserFacts {
         var f = Fact(category: category, value: value, date: Date())
         f.eventDate = eventDate
         f.eventHasTime = eventDate == nil ? nil : hasTime
+        f.monthOnly = eventDate != nil && monthOnly ? true : nil
         f.vector = vector
         f.reason = reason
         var result = AddResult.new
         if let v = vector,
            let i = facts.firstIndex(where: { $0.category == category && ($0.vector.map { SemanticMemory.dot($0, v) } ?? 0) > 0.93 }) {
             f.merged = (facts[i].merged ?? 0) + 1
-            if f.eventDate == nil { f.eventDate = facts[i].eventDate; f.eventHasTime = facts[i].eventHasTime }
+            if f.eventDate == nil {
+                f.eventDate = facts[i].eventDate
+                f.eventHasTime = facts[i].eventHasTime
+                f.monthOnly = facts[i].monthOnly
+            }
             facts.remove(at: i)
             result = .merged
         }
@@ -142,7 +163,7 @@ final class UserFacts {
         }
         var out = scored.sorted { $0.0 > $1.0 }.prefix(limit).map { $0.1 }
         let cal = Calendar.current
-        for f in facts where f.eventDate != nil && !out.contains(where: { $0.value == f.value }) {
+        for f in facts where f.eventDate != nil && f.monthOnly != true && !out.contains(where: { $0.value == f.value }) {
             let days = cal.dateComponents([.day], from: cal.startOfDay(for: now), to: cal.startOfDay(for: f.eventDate!)).day ?? 99
             if days >= 0 && days <= 1 { out.append(f) }
         }

@@ -264,18 +264,17 @@ final class BubbleCell: UITableViewCell {
         reactionButton.isHidden = (reactions == nil)
         reactionButton.setTitle(reactions, for: .normal)
 
-        if let v = vote {
-            upButton.isHidden = false
-            downButton.isHidden = false
-            upButton.backgroundColor = v == 1 ? Theme.voteActive : .clear
-            downButton.backgroundColor = v == -1 ? Theme.voteActive : .clear
-        } else {
-            upButton.isHidden = true
-            downButton.isHidden = true
+        // no thumbs any more: swipe right = fits (green), swipe left = does not fit (red)
+        upButton.isHidden = true
+        downButton.isHidden = true
+        thoughtButton.isHidden = true      // the thought is in the long-press menu
+        if let v = vote, v != 0 {
+            bubble.backgroundColor = v == 1 ? UIColor(red: 0.13, green: 0.42, blue: 0.24, alpha: 1)
+                                            : UIColor(red: 0.50, green: 0.15, blue: 0.16, alpha: 1)
         }
         caption.text = captionText
         caption.isHidden = (captionText == nil)
-        footer.isHidden = (vote == nil && captionText == nil && !showThought)
+        footer.isHidden = (captionText == nil)
     }
 
     private func setInsets(vertical: CGFloat, horizontal: CGFloat) {

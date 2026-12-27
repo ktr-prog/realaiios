@@ -17,6 +17,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         _ = WriterService.shared.status   // picks up a running download
         WriterService.shared.warmUp()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { SpeechManager.shared.warmUp() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { DayJournal.shared.catchUp() }
         return true
     }
 
@@ -47,6 +48,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func applicationWillEnterForeground(_ application: UIApplication) {
         MeaningService.shared.indexAll()
         _ = WriterService.shared.status
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { DayJournal.shared.catchUp() }
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
