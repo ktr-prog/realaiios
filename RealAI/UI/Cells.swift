@@ -48,7 +48,7 @@ enum Theme {
 
 // MARK: - Chat bubble
 
-final class BubbleCell: UITableViewCell, UIGestureRecognizerDelegate {
+final class BubbleCell: UITableViewCell {
     static let reuseID = "BubbleCell"
 
     private let header = UILabel()
