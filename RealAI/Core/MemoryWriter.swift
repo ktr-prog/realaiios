@@ -83,7 +83,7 @@ final class MemoryWriter {
     stimmung: eins von fröhlich, traurig, wütend, gestresst, ängstlich, verliebt, müde, neutral. Achte auf Emojis.
     anliegen: ein kurzer Satz, was der User meint. Beginnt mit "User".
     antwort: kurze, freundliche Antwort der KI an den User, mit "du", höchstens 15 Wörter.
-    erinnerungen: nur Wichtiges über den User, sonst []. kategorie: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen oder Über mich. text in eigenen Worten, beginnt mit "User". Zeitangaben (Tag, Wochentag, Monat, Uhrzeit) gehören immer mit in den text. datum: JJJJ-MM-TT bei einem bestimmten Tag, nur den Monatsnamen wenn kein Tag genannt ist, sonst leer.
+    erinnerungen: nur Wichtiges aus der Nachricht über den User (nicht aus dem Verlauf), sonst []. kategorie: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen oder Über mich. text in eigenen Worten, beginnt mit "User". Zeitangaben (Tag, Wochentag, Monat, Uhrzeit) gehören immer mit in den text. datum: JJJJ-MM-TT bei einem bestimmten Tag, nur den Monatsnamen wenn kein Tag genannt ist, sonst leer.
     Schreib nur, was in der Nachricht steht. Erfinde nichts.
     Beispiele:
     Nachricht: "puh bin total kaputt 😴"
@@ -92,25 +92,52 @@ final class MemoryWriter {
     {"stimmung": "fröhlich", "anliegen": "User freut sich auf den Umzug.", "antwort": "Wie cool, wohin geht's?", "erinnerungen": [{"kategorie": "Termine", "text": "User zieht im März um", "datum": "März"}]}
     """
 
-    /// Changes each time: date, what is already known about you, your corrections.
-    func dynamicPrompt(now: Date, known: [String]) -> String {
+    /// Everything the other parts of Real AI hand to the writing model for one message.
+    struct Context {
+        var history: [String] = []                 // last messages ("User: …", "KI: …")
+        var known: [String] = []                   // memories that fit
+        var good: [(String, String)] = []          // rated situations: (your message, reply you liked)
+        var bad: [(String, String)] = []           // … and one you did not like
+        var boundaries: [String] = []
+        var profile: String?
+        var askBack = false                        // nothing like this known yet: ask back
+
+        var allText: [String] {
+            return history + known + good.flatMap { [$0.0, $0.1] } + bad.flatMap { [$0.0, $0.1] } + boundaries + [profile ?? ""]
+        }
+    }
+
+    /// Changes each time: date, profile, memories, your ratings, limits.
+    func dynamicPrompt(now: Date, ctx: Context) -> String {
         var s = "Heute ist \(MemoryWriter.weekday.string(from: now))."
-        if !known.isEmpty { s += "\nDas weißt du schon über den User:\n" + known.prefix(4).map { "- " + $0 }.joined(separator: "\n") }
+        if let p = ctx.profile, !p.isEmpty { s += "\nÜber den User: " + p }
+        if !ctx.known.isEmpty { s += "\nDas weißt du schon über den User:\n" + ctx.known.prefix(4).map { "- " + $0 }.joined(separator: "\n") }
+        if !ctx.boundaries.isEmpty { s += "\nGrenzen des Users, halte dich daran:\n" + ctx.boundaries.prefix(4).map { "- " + $0 }.joined(separator: "\n") }
+        if !ctx.good.isEmpty {
+            s += "\nSo eine antwort hat dem User gefallen:\n" + ctx.good.map { "User: „\($0.0)“ → KI: „\($0.1)“" }.joined(separator: "\n")
+        }
+        if !ctx.bad.isEmpty {
+            s += "\nSo eine antwort hat dem User nicht gefallen:\n" + ctx.bad.map { "User: „\($0.0)“ → KI: „\($0.1)“" }.joined(separator: "\n")
+        }
+        if ctx.askBack { s += "\nSo eine Nachricht kennst du noch nicht. antwort: stell eine kurze, neugierige Rückfrage dazu." }
         let rejected = UserFacts.shared.rejected.suffix(3).map { "- " + $0 }
         if !rejected.isEmpty { s += "\nSolche Notizen will der User nicht:\n" + rejected.joined(separator: "\n") }
         return s
     }
 
-    /// Runs the writing model on your message (only your text). `completion` on the main thread.
-    func analyze(message: String, known: [String] = [], now: Date, completion: @escaping (Analysis) -> Void) {
-        let user = "Nachricht: \"\(message.replacingOccurrences(of: "\"", with: "'"))\""
-        WriterService.shared.generate(fixedSystem: MemoryWriter.fixedPrompt, system: dynamicPrompt(now: now, known: known),
+    /// Runs the writing model on your message. Memories are only taken from your message itself;
+    /// the history and the rest only help to understand and to answer. `completion` on the main thread.
+    func analyze(message: String, ctx: Context = Context(), now: Date, completion: @escaping (Analysis) -> Void) {
+        var user = ""
+        if !ctx.history.isEmpty { user += "Verlauf:\n" + ctx.history.joined(separator: "\n") + "\n" }
+        user += "Nachricht: \"\(message.replacingOccurrences(of: "\"", with: "'"))\""
+        WriterService.shared.generate(fixedSystem: MemoryWriter.fixedPrompt, system: dynamicPrompt(now: now, ctx: ctx),
                                       user: user, maxTokens: 140) { text, error, seconds in
             var a = MemoryWriter.parse(text ?? "", now: now)
             a.seconds = seconds
             if let e = error { a.error = e }
             else if text == nil || a.raw.isEmpty { a.error = "leere Ausgabe" }
-            MemoryWriter.check(&a, message: message, known: known)
+            MemoryWriter.check(&a, message: message, known: ctx.allText)
             completion(a)
         }
     }
@@ -154,8 +181,7 @@ final class MemoryWriter {
     func describeWhileCharging() {
         UIDevice.current.isBatteryMonitoringEnabled = true
         let state = UIDevice.current.batteryState
-        guard state == .charging || state == .full, UIApplication.shared.applicationState == .active,
-              ProcessInfo.processInfo.thermalState == .nominal else { return }
+        guard state == .charging || state == .full, UIApplication.shared.applicationState == .active else { return }
         describeSentences(count: 10) { [weak self] in
             guard !SentenceStore.shared.untoned(limit: 1).isEmpty else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.describeWhileCharging() }

@@ -47,6 +47,9 @@ final class SemanticMemory {
         var intent: String?            // what you meant, in the writing model's words
         var writer: String?            // status of the writing model for this message
         var ownText: String?           // the reply the writing model formulated (if any)
+        var reward: Float?             // sum of your feedback on this reply
+        var askedBack: Bool?           // it did not know such a message and wanted to ask back
+        var examples: [String]?        // rated situations it showed the writing model as a model
     }
 
     private(set) var vectors: [String: [Float]] = [:]
@@ -212,7 +215,7 @@ final class SemanticMemory {
     func choose(message: String, messageVector q: [Float], situation c: [Float], exclude: Set<String>,
                 isQuestion: Bool, date: Date, remembered: [String] = [], recalled: [(String, [Float])] = [],
                 mood: String? = nil, boundaries: [String] = [], ownID: String? = nil,
-                recent: Set<String> = []) -> (Sentence, Thought)? {
+                recent: Set<String> = [], ownShare: Double = 0.43) -> (Sentence, Thought)? {
         let store = SentenceStore.shared
         let currentKey = TextTools.key(message)
 
@@ -280,7 +283,7 @@ final class SemanticMemory {
         // the own reply gets a fair chance (about 3 in 10) unless it has collected bad experience
         if let oid = ownID, let k = top.firstIndex(where: { $0.0.id == oid }), top[k].1.experience >= 0 {
             let others = weights.enumerated().filter { $0.offset != k }.map { $0.element }.reduce(0, +)
-            weights[k] = max(weights[k], 0.43 * others)
+            weights[k] = max(weights[k], ownShare * others)
         }
         var r = Double.random(in: 0..<weights.reduce(0, +))
         var chosen = 0
@@ -324,6 +327,57 @@ final class SemanticMemory {
         addExperience(sentenceID: t.sentenceID, context: t.context, reward: reward, reason: note)
         learnMoodTone(mood: t.mood, tone: SentenceStore.shared.sentence(t.sentenceID)?.tone, reward: reward)
         thoughts[i].feedback.append(note)
+        thoughts[i].reward = (thoughts[i].reward ?? 0) + reward
+        scheduleSave()
+    }
+
+    /// Earlier situations like this one that you rated: (your message, its reply). Shown to the writing model.
+    func examples(near c: [Float]) -> (good: [(String, String)], bad: [(String, String)]) {
+        var good: [(Double, String, String)] = []
+        var bad: [(Double, String, String)] = []
+        for t in thoughts {
+            guard let r = t.reward, r != 0, t.candidates.indices.contains(t.chosen), t.context.count == c.count else { continue }
+            let sim = SemanticMemory.dot(t.context, c)
+            guard sim > 0.86 else { continue }
+            let item = (sim, String(t.input.prefix(120)), t.candidates[t.chosen].text)
+            if r > 0 { good.append(item) } else { bad.append(item) }
+        }
+        func best(_ list: [(Double, String, String)], _ n: Int) -> [(String, String)] {
+            var seen = Set<String>()
+            var out: [(String, String)] = []
+            for x in list.sorted(by: { $0.0 > $1.0 }) where !seen.contains(x.2) {
+                seen.insert(x.2)
+                out.append((x.1, x.2))
+                if out.count >= n { break }
+            }
+            return out
+        }
+        return (best(good, 2), best(bad, 1))
+    }
+
+    /// How familiar a message is: the closest stored sentence (1 = known, ~0.75 = nothing like it).
+    func familiarity(_ q: [Float], exclude: Set<String>) -> Double {
+        var best = 0.0
+        for s in SentenceStore.shared.sentences where !s.isImage && !exclude.contains(s.id) {
+            if let v = vectors[s.id] { best = max(best, SemanticMemory.dot(q, v)) }
+        }
+        return best
+    }
+
+    /// Sum of all feedback a sentence got.
+    func rewardSum(for id: String) -> Float {
+        return (bySentence[id] ?? []).reduce(0) { $0 + experiences[$1].reward }
+    }
+
+    func setExamples(thoughtID: String, examples: [String]) {
+        guard let i = thoughts.lastIndex(where: { $0.id == thoughtID }) else { return }
+        if !examples.isEmpty { thoughts[i].examples = examples }
+        scheduleSave()
+    }
+
+    func markAskedBack(thoughtID: String) {
+        guard let i = thoughts.lastIndex(where: { $0.id == thoughtID }) else { return }
+        thoughts[i].askedBack = true
         scheduleSave()
     }
 
@@ -423,8 +477,12 @@ extension SemanticMemory.Thought {
         } else {
             if let m = mood { s += "User wirkt \(m).\n" }
             if let i = intent { s += i.hasSuffix(".") ? i + "\n" : i + ".\n" }
+            if askedBack == true { s += "🤔 So etwas kenne ich noch nicht – ich frage lieber nach.\n" }
             if let o = ownText { s += "Ich würde sagen: „\(o)“ (selbst formuliert, ✍️)\n" }
             if let w = writer { s += "(\(w))\n" }
+        }
+        if let ex = examples, !ex.isEmpty {
+            s += "\n📖 Daran habe ich mich orientiert (von dir bewertet):\n" + ex.joined(separator: "\n") + "\n"
         }
         s += "\n💾 Erinnerungen:\n"
         if let r = remembered, !r.isEmpty {

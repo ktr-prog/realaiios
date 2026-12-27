@@ -36,6 +36,28 @@ final class FactsViewController: UITableViewController {
         groups = UserFacts.categories.compactMap { c in map[c].map { (c, Array($0.reversed())) } }
         for (c, list) in map where !UserFacts.categories.contains(c) { groups.append((c, Array(list.reversed()))) }
         tableView.reloadData()
+        if let p = store.profile {
+            let label = UILabel()
+            label.numberOfLines = 0
+            label.font = UIFont.systemFont(ofSize: 14)
+            label.textColor = Theme.text
+            label.text = "👤 " + p
+            let box = UIView(frame: CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 10))
+            label.translatesAutoresizingMaskIntoConstraints = false
+            box.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.topAnchor.constraint(equalTo: box.topAnchor, constant: 12),
+                label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -4),
+                label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 20),
+                label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -20)
+            ])
+            let size = box.systemLayoutSizeFitting(CGSize(width: tableView.bounds.width, height: 0),
+                                                   withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+            box.frame.size.height = size.height
+            tableView.tableHeaderView = box
+        } else {
+            tableView.tableHeaderView = nil
+        }
         if store.facts.isEmpty {
             let label = UILabel()
             label.text = WriterService.shared.isReady

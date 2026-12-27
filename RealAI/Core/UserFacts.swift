@@ -170,6 +170,42 @@ final class UserFacts {
         return Array(out.prefix(limit + 2))
     }
 
+    /// A short profile ("User ist …"), written by the night shift from all notes.
+    var profile: String? {
+        get { return UserDefaults.standard.string(forKey: "user-profile") }
+        set { UserDefaults.standard.set(newValue, forKey: "user-profile") }
+    }
+
+    /// Merges notes of the same category that mean the same (night shift). Returns how many were merged.
+    @discardableResult
+    func mergeSimilar(threshold: Double = 0.9) -> Int {
+        var merged = 0
+        var i = facts.count - 1
+        while i > 0 {
+            if let vi = facts[i].vector {
+                var j = i - 1
+                while j >= 0 {
+                    if facts[j].category == facts[i].category, let vj = facts[j].vector, SemanticMemory.dot(vi, vj) > threshold {
+                        // keep the newer one (i), take over what the older one knew
+                        facts[i].merged = (facts[i].merged ?? 0) + (facts[j].merged ?? 0) + 1
+                        if facts[i].eventDate == nil {
+                            facts[i].eventDate = facts[j].eventDate
+                            facts[i].eventHasTime = facts[j].eventHasTime
+                            facts[i].monthOnly = facts[j].monthOnly
+                        }
+                        facts.remove(at: j)
+                        i -= 1
+                        merged += 1
+                    }
+                    j -= 1
+                }
+            }
+            i -= 1
+        }
+        if merged > 0 { save() }
+        return merged
+    }
+
     /// Recent notes the writing model sees, so it does not write the same thing again.
     func recent(_ n: Int) -> [Fact] {
         return Array(facts.suffix(n))

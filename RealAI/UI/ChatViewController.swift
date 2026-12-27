@@ -567,6 +567,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         var proceeded = false
         var ownID: String?              // reply the writing model formulated (stored, italic)
         var intentVector: [Float]?      // meaning of "what you mean", in the writing model's words
+        var checkLines: [String] = []   // self-check of the own reply
+        var askBack = false
+        var exampleLines: [String] = []
     }
 
     private static func average(_ vectors: [[Float]]) -> [Float]? {
@@ -587,7 +590,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     private func annotate(_ turn: Turn) {
         guard let tid = turn.thoughtID, let a = turn.analysis else { return }
-        SemanticMemory.shared.annotate(thoughtID: tid, mood: a.mood, intent: a.intent, remembered: turn.lines,
+        SemanticMemory.shared.annotate(thoughtID: tid, mood: a.mood, intent: a.intent, remembered: turn.lines + turn.checkLines,
                                        writer: writerStatusText(a))
     }
 
@@ -612,10 +615,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
         let text = context.compactMap { store.sentence($0)?.text }.joined(separator: "\n")
         let message = text.isEmpty ? query : text
-        // save heat: no model run for "ok"/"haha", and none while the phone is warm
-        if WriterService.isWarm || !MemoryWriter.worthReading(message) {
+        // no model run for "ok"/"haha"
+        if !MemoryWriter.worthReading(message) {
             var a = MemoryWriter.Analysis(raw: "")
-            a.error = WriterService.isWarm ? "Pause, das Handy ist warm" : "Nachricht zu kurz, nicht gelesen (spart Akku und Wärme)"
+            a.error = "Nachricht zu kurz, nicht gelesen"
             turn.analysis = a
             MeaningService.shared.ensureVectors(ids, completion: proceed)
             return
@@ -623,20 +626,35 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         MeaningService.shared.ensureVectors(ids) { [weak self] in
             guard let self = self else { return }
             let mem = SemanticMemory.shared
-            // what it already knows about you that fits this message (so its own reply can use it)
-            let known = ChatViewController.average(context.compactMap { mem.vector($0) })
-                .map { UserFacts.shared.recall(situation: $0, now: Date()).map { f in f.dateLabel.map { "\(f.value) (\($0))" } ?? f.value } } ?? []
-            MemoryWriter.shared.analyze(message: message, known: known, now: Date()) { [weak self] a in
+            var ctx = MemoryWriter.Context()
+            let q = ChatViewController.average(context.compactMap { mem.vector($0) })
+            if let q = q {
+                // what it already knows about you that fits this message (so its own reply can use it)
+                ctx.known = UserFacts.shared.recall(situation: q, now: Date()).map { f in f.dateLabel.map { "\(f.value) (\($0))" } ?? f.value }
+                // 1. rated situations like this one: the writing model takes them as a model
+                let c = mem.situation(latest: q, previous: answered.flatMap { mem.vector($0) })
+                let ex = mem.examples(near: c)
+                ctx.good = ex.good
+                ctx.bad = ex.bad
+                turn.exampleLines = ex.good.map { "👍 „\($0.0)“ → „\($0.1)“" } + ex.bad.map { "👎 „\($0.0)“ → „\($0.1)“" }
+                // 4. nothing like it known yet: ask back instead of guessing
+                if SentenceStore.shared.sentences.count > 5 && mem.familiarity(q, exclude: Set(context)) < 0.83 {
+                    ctx.askBack = true
+                    turn.askBack = true
+                }
+            }
+            // 2. the last messages, so it understands "und du?" or "ja genau"
+            ctx.history = self.historyLines(before: context, limit: 4)
+            ctx.boundaries = UserFacts.shared.facts.filter { $0.category == "Grenzen" }.map { $0.value }
+            ctx.profile = UserFacts.shared.profile
+            MemoryWriter.shared.analyze(message: message, ctx: ctx, now: Date()) { [weak self] a in
                 turn.analysis = a
                 MemoryWriter.shared.store(a, source: message) { lines, saved in
                     turn.lines = lines
                     if !saved.isEmpty { self?.appendNote("💾 Gemerkt: " + saved.joined(separator: " · ")) }
                     self?.annotate(turn)
                 }
-                // describing the tone of stored sentences only happens while charging (and cool)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
-                    MemoryWriter.shared.describeWhileCharging()
-                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NightShift.shared.runIfCharging() }
                 guard !turn.proceeded else { return }
                 var texts: [String] = []
                 if let i = a.intent { texts.append(i) }
@@ -647,9 +665,20 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                     var k = 0
                     if a.intent != nil { turn.intentVector = vectors.first ?? nil; k = 1 }
                     if let r = a.reply, k < vectors.count, let v = vectors[k] {
-                        let own = SentenceStore.shared.addAI(r)
-                        SemanticMemory.shared.setVector(v, for: own)
-                        turn.ownID = own.id
+                        // 5. self-check: does the own reply fit the message, and is it not a repeat?
+                        let fit = q.map { SemanticMemory.dot($0, v) } ?? 1
+                        let repeats = self?.recentAISentences(5).contains { id in
+                            mem.vector(id).map { SemanticMemory.dot($0, v) > 0.96 } ?? false
+                        } ?? false
+                        if fit < 0.76 && !turn.askBack {
+                            turn.checkLines.append("▫️ eigene Antwort verworfen (passt nicht zur Nachricht, \(SemanticMemory.percent(fit)) %): \(r)")
+                        } else if repeats {
+                            turn.checkLines.append("▫️ eigene Antwort verworfen (wiederholt eine der letzten Antworten): \(r)")
+                        } else {
+                            let own = SentenceStore.shared.addAI(r)
+                            SemanticMemory.shared.setVector(v, for: own)
+                            turn.ownID = own.id
+                        }
                     }
                     proceed()
                 }
@@ -657,6 +686,18 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             // the reply waits for the writing model at most 6 seconds
             DispatchQueue.main.asyncAfter(deadline: .now() + 6) { proceed() }
         }
+    }
+
+    /// The last messages before the current ones, as "User: …" / "KI: …".
+    private func historyLines(before context: [String], limit: Int) -> [String] {
+        let current = Set(context)
+        var out: [String] = []
+        for m in log.messages.reversed() where m.kind != .note && !m.text.isEmpty {
+            if m.kind == .user, let sid = m.sentenceID, current.contains(sid) { continue }
+            out.insert((m.kind == .user ? "User: " : "KI: ") + String(m.text.prefix(150)), at: 0)
+            if out.count >= limit { break }
+        }
+        return out
     }
 
     /// Sentences of the last `n` AI replies: they are not in the draw (no repeats within 5 replies).
@@ -708,12 +749,15 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                                           exclude: Set(context), isQuestion: isQuestion, date: Date(),
                                           remembered: [], recalled: recalled,
                                           mood: turn.analysis?.mood, boundaries: boundaries, ownID: turn.ownID,
-                                          recent: self.recentAISentences(5)) else {
+                                          recent: self.recentAISentences(5),
+                                          ownShare: turn.askBack ? 1.5 : 0.43) else {
                 self.setTyping(false)
                 self.appendNote("Ich kenne noch keine Sätze, die ich sagen könnte. Schreib mir mehr.")
                 return
             }
             turn.thoughtID = result.1.id
+            if turn.askBack { mem.markAskedBack(thoughtID: result.1.id) }
+            mem.setExamples(thoughtID: result.1.id, examples: turn.exampleLines)
             if turn.analysis != nil {
                 annotate(turn)
             } else if WriterService.shared.isReady {

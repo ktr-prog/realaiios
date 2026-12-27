@@ -48,7 +48,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func applicationWillEnterForeground(_ application: UIApplication) {
         MeaningService.shared.indexAll()
         _ = WriterService.shared.status
-        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { DayJournal.shared.catchUp() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            DayJournal.shared.catchUp()
+            NightShift.shared.runIfCharging()
+        }
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {

@@ -57,17 +57,17 @@ final class DayJournal {
         }
     }
 
-    /// Writes the missing sentences of the last two weeks, one after another, when the phone is cool.
-    func catchUp() {
-        guard !running, WriterService.shared.isReady, !WriterService.isWarm else { return }
+    /// Writes the missing sentences of the last two weeks, one after another.
+    func catchUp(completion: (() -> Void)? = nil) {
+        guard !running, WriterService.shared.isReady else { completion?(); return }
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
         let missing = (1...14).compactMap { cal.date(byAdding: .day, value: -$0, to: today) }
             .filter { entries[DayJournal.key($0)] == nil && !messages(on: $0).isEmpty }
-        guard !missing.isEmpty else { return }
+        guard !missing.isEmpty else { completion?(); return }
         running = true
         func step(_ i: Int) {
-            guard i < missing.count, !WriterService.isWarm else { running = false; return }
+            guard i < missing.count else { running = false; completion?(); return }
             summarize(missing[i]) { _ in step(i + 1) }
         }
         step(0)
