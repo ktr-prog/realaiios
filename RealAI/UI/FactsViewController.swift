@@ -2,7 +2,7 @@ import UIKit
 
 /// "Über dich": short notes the writing model wrote about you, grouped by category.
 /// Tap to edit, swipe to delete (the model is told not to write such notes again), + to add.
-final class FactsViewController: UITableViewController {
+final class FactsViewController: UITableViewController, UISearchResultsUpdating {
 
     private let store = UserFacts.shared
     /// (category, indices into store.facts, newest first)
@@ -23,6 +23,22 @@ final class FactsViewController: UITableViewController {
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 56
         Theme.style(tableView)
+        let search = UISearchController(searchResultsController: nil)
+        search.searchResultsUpdater = self
+        search.obscuresBackgroundDuringPresentation = false
+        search.searchBar.placeholder = "Erinnerungen suchen"
+        search.searchBar.keyboardAppearance = .dark
+        search.searchBar.barStyle = .black
+        navigationItem.searchController = search
+        navigationItem.hidesSearchBarWhenScrolling = false
+        definesPresentationContext = true
+    }
+
+    private var query = ""
+
+    func updateSearchResults(for searchController: UISearchController) {
+        query = searchController.searchBar.text ?? ""
+        reload()
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -32,7 +48,10 @@ final class FactsViewController: UITableViewController {
 
     private func reload() {
         var map: [String: [Int]] = [:]
-        for (i, f) in store.facts.enumerated() { map[f.category, default: []].append(i) }
+        let q = TextTools.folded(query.trimmingCharacters(in: .whitespaces))
+        for (i, f) in store.facts.enumerated() where q.isEmpty || TextTools.folded(UserFacts.display(f.value) + " " + f.category).contains(q) {
+            map[f.category, default: []].append(i)
+        }
         groups = UserFacts.categories.compactMap { c in map[c].map { (c, Array($0.reversed())) } }
         for (c, list) in map where !UserFacts.categories.contains(c) { groups.append((c, Array(list.reversed()))) }
         tableView.reloadData()

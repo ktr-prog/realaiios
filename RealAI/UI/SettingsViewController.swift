@@ -401,7 +401,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 if let e = a.error { msg += "⚠️ \(e)\n\n" }
                 if let m = a.mood { msg += "Stimmung: \(m)\n" }
                 if let i = a.intent { msg += "Anliegen: \(i)\n" }
-                if let r = a.reply { msg += "Eigene Antwort: \(r)\n" }
+                for r in a.replies { msg += "Antwortmöglichkeit: \(r)\n" }
                 for n in a.notes { msg += "\(UserFacts.icons[n.category] ?? "•") \(n.category): \(n.text)\n" }
                 for r in a.rejected { msg += r + "\n" }
                 msg += "\nRohausgabe:\n" + (a.raw.isEmpty ? "(leer)" : a.raw)

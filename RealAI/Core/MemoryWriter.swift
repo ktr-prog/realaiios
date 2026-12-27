@@ -20,7 +20,7 @@ final class MemoryWriter {
         var mood: String?
         var moodRaw: String?
         var intent: String?
-        var reply: String?
+        var replies: [String] = []
         var notes: [Note] = []
         var raw: String
         var seconds: Double = 0
@@ -92,17 +92,17 @@ final class MemoryWriter {
     /// Short on purpose: a 350M model gets lost in long rule lists. Never changes, so it is computed once.
     static let fixedPrompt = """
     Du hilfst einer Chat-KI. Lies die Nachricht des Users. Antworte nur mit JSON:
-    {"stimmung": "", "anliegen": "", "antwort": "", "erinnerungen": [{"kategorie": "", "text": "", "datum": ""}]}
+    {"stimmung": "", "anliegen": "", "antworten": ["", ""], "erinnerungen": [{"kategorie": "", "text": "", "datum": ""}]}
     stimmung: eins von fröhlich, traurig, wütend, gestresst, ängstlich, verliebt, müde, neutral. Achte auf Emojis.
     anliegen: ein kurzer Satz, was der User meint. Beginnt mit "User".
-    antwort: kurze, freundliche Antwort der KI an den User, mit "du", höchstens 15 Wörter.
+    antworten: zwei verschiedene kurze, freundliche Antworten, die die KI auf die Nachricht geben könnte, mit "du", je höchstens 15 Wörter.
     erinnerungen: nur Wichtiges aus der Nachricht über den User (nicht aus dem Verlauf), sonst []. kategorie: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen oder Über mich. text in eigenen Worten, beginnt mit "User". Zeitangaben (Tag, Wochentag, Monat, Uhrzeit) gehören immer mit in den text. datum: genau die Zeitangabe aus der Nachricht, z. B. "heute", "morgen", "übermorgen", ein Wochentag, ein Datum oder ein Monat. Ohne Zeitangabe leer.
     Schreib nur, was in der Nachricht steht. Erfinde nichts.
     Beispiele:
     Nachricht: "puh bin total kaputt 😴"
-    {"stimmung": "müde", "anliegen": "User ist erschöpft.", "antwort": "Oh je, ruh dich gut aus!", "erinnerungen": []}
+    {"stimmung": "müde", "anliegen": "User ist erschöpft.", "antworten": ["Oh je, ruh dich gut aus!", "Was hat dich so geschafft?"], "erinnerungen": []}
     Nachricht: "morgen hab ich zahnarzt 😬"
-    {"stimmung": "ängstlich", "anliegen": "User ist nervös wegen des Zahnarzts.", "antwort": "Du packst das, ich drück dir die Daumen!", "erinnerungen": [{"kategorie": "Termine", "text": "User hat morgen einen Zahnarzttermin", "datum": "morgen"}]}
+    {"stimmung": "ängstlich", "anliegen": "User ist nervös wegen des Zahnarzts.", "antworten": ["Du packst das, ich drück dir die Daumen!", "Hast du Angst vor dem Termin?"], "erinnerungen": [{"kategorie": "Termine", "text": "User hat morgen einen Zahnarzttermin", "datum": "morgen"}]}
     """
 
     /// Everything the other parts of Real AI hand to the writing model for one message.
@@ -134,7 +134,7 @@ final class MemoryWriter {
         if !ctx.bad.isEmpty {
             s += "\nSo eine antwort hat dem User nicht gefallen:\n" + ctx.bad.map { "User: „\($0.0)“ → KI: „\($0.1)“" }.joined(separator: "\n")
         }
-        if ctx.askBack { s += "\nSo eine Nachricht kennst du noch nicht. antwort: stell eine kurze, neugierige Rückfrage dazu." }
+        if ctx.askBack { s += "\nSo eine Nachricht kennst du noch nicht. Eine der antworten ist eine kurze, neugierige Rückfrage dazu." }
         let rejected = UserFacts.shared.rejected.suffix(3).map { "- " + $0 }
         if !rejected.isEmpty { s += "\nSolche Notizen will der User nicht:\n" + rejected.joined(separator: "\n") }
         return s
@@ -274,16 +274,18 @@ final class MemoryWriter {
             a.rejected.append("▫️ Anliegen verworfen (aus der Anweisung, nicht aus deiner Nachricht): \(i)")
             a.intent = nil
         }
-        if let r = a.reply {
+        var replies: [String] = []
+        for r in a.replies.prefix(3) {
             let w = words(r)
             if leaked(r, allowed: allowed) {
-                a.rejected.append("▫️ eigene Antwort verworfen (aus der Anweisung): \(r)")
-                a.reply = nil
+                a.rejected.append("▫️ Antwortmöglichkeit verworfen (aus der Anweisung): \(r)")
             } else if w.contains("user") || TextTools.key(r) == TextTools.key(message) || w.count < 2 || r.count > 200 {
-                a.rejected.append("▫️ eigene Antwort verworfen (unbrauchbar): \(r)")
-                a.reply = nil
+                a.rejected.append("▫️ Antwortmöglichkeit verworfen (unbrauchbar): \(r)")
+            } else if !replies.contains(where: { TextTools.key($0) == TextTools.key(r) }) {
+                replies.append(r)
             }
         }
+        a.replies = replies
         var kept: [Note] = []
         let msgFolded = TextTools.folded(message).replacingOccurrences(of: "ae", with: "a")
         for var n in a.notes {
@@ -341,7 +343,11 @@ final class MemoryWriter {
         a.moodRaw = str(root["stimmung"])
         a.mood = SemanticMemory.match(a.moodRaw, in: SemanticMemory.moods)
         a.intent = str(root["anliegen"])
-        a.reply = str(root["antwort"])
+        if let list = root["antworten"] as? [Any] {
+            a.replies = list.compactMap { str($0) }
+        } else if let one = str(root["antwort"]) ?? str(root["antworten"]) {
+            a.replies = [one]
+        }
         var items: [[String: Any]] = []
         if let list = root["erinnerungen"] as? [[String: Any]] { items = list }
         else if let one = root["erinnerungen"] as? [String: Any] { items = [one] }

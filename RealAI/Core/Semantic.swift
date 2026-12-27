@@ -377,6 +377,14 @@ final class SemanticMemory {
         scheduleSave()
     }
 
+    func setOwnOptions(thoughtID: String, texts: [String], askedBack: Bool, examples: [String]) {
+        guard let i = thoughts.lastIndex(where: { $0.id == thoughtID }) else { return }
+        thoughts[i].ownText = texts.isEmpty ? nil : texts.map { "„\($0)“" }.joined(separator: " · ")
+        if askedBack { thoughts[i].askedBack = true }
+        if !examples.isEmpty { thoughts[i].examples = examples }
+        scheduleSave()
+    }
+
     func markAskedBack(thoughtID: String) {
         guard let i = thoughts.lastIndex(where: { $0.id == thoughtID }) else { return }
         thoughts[i].askedBack = true
@@ -479,8 +487,8 @@ extension SemanticMemory.Thought {
         } else {
             if let m = mood { s += "User wirkt \(m).\n" }
             if let i = intent { s += i.hasSuffix(".") ? i + "\n" : i + ".\n" }
-            if askedBack == true { s += "🤔 So etwas kenne ich noch nicht – ich frage lieber nach.\n" }
-            if let o = ownText { s += "Ich würde sagen: „\(o)“ (selbst formuliert, ✍️)\n" }
+            if askedBack == true { s += "🤔 So etwas kenne ich noch nicht – nächstes Mal frage ich nach.\n" }
+            if let o = ownText { s += "✍️ Neu im Gedächtnis fürs nächste Mal: \(o)\n" }
             if let w = writer { s += "(\(w))\n" }
         }
         if let ex = examples, !ex.isEmpty {
@@ -517,6 +525,7 @@ extension SemanticMemory.Thought {
                 else { parts.append("klingt \(t)") }
             }
             if let b = c.boundary { parts.append("🚫 Grenze: \(b)") }
+            if c.own == true { parts.append("vom Schreib-Modell") }
             let ownMark = c.own == true ? "✍️ " : ""
             s += "\(mark) \(ownMark)„\(c.text)“\n    \(parts.joined(separator: " · ")) → \(String(format: "%.2f", c.score))\n"
         }

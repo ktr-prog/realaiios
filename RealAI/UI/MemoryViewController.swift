@@ -1,7 +1,7 @@
 import UIKit
 
 /// Everything the AI remembers. Tap = edit or delete, swipe = delete.
-final class MemoryViewController: UITableViewController {
+final class MemoryViewController: UITableViewController, UISearchResultsUpdating {
 
     private let store = SentenceStore.shared
     private var items: [Sentence] = []
@@ -26,6 +26,22 @@ final class MemoryViewController: UITableViewController {
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 64
         Theme.style(tableView)
+        let search = UISearchController(searchResultsController: nil)
+        search.searchResultsUpdater = self
+        search.obscuresBackgroundDuringPresentation = false
+        search.searchBar.placeholder = "Im Gedächtnis suchen"
+        search.searchBar.keyboardAppearance = .dark
+        search.searchBar.barStyle = .black
+        navigationItem.searchController = search
+        navigationItem.hidesSearchBarWhenScrolling = false
+        definesPresentationContext = true
+    }
+
+    private var query = ""
+
+    func updateSearchResults(for searchController: UISearchController) {
+        query = searchController.searchBar.text ?? ""
+        reload()
     }
 
     @objc private func openFacts() {
@@ -39,7 +55,8 @@ final class MemoryViewController: UITableViewController {
 
     @objc private func reload() {
         // AI-written sentences only count once you rated them positively
-        let all = store.sentences.filter { $0.pending != true }
+        let q = TextTools.folded(query.trimmingCharacters(in: .whitespaces))
+        let all = store.sentences.filter { $0.pending != true && (q.isEmpty || TextTools.folded($0.text).contains(q)) }
         switch sortControl.selectedSegmentIndex {
         case 1: items = all.sorted { $0.created < $1.created }
         case 2: items = all.sorted {

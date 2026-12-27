@@ -226,7 +226,6 @@ final class SentenceStore {
         if let id = idByKey[key], let i = indexByID[id] { return sentences[i] }
         var s = Sentence(id: UUID().uuidString, text: text, key: key)
         s.byAI = true
-        s.pending = true
         insert(s)
         return s
     }
