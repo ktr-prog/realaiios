@@ -38,13 +38,15 @@ final class MemoryViewController: UITableViewController {
     }
 
     @objc private func reload() {
+        // AI-written sentences only count once you rated them positively
+        let all = store.sentences.filter { $0.pending != true }
         switch sortControl.selectedSegmentIndex {
-        case 1: items = store.sentences.sorted { $0.created < $1.created }
-        case 2: items = store.sentences.sorted {
+        case 1: items = all.sorted { $0.created < $1.created }
+        case 2: items = all.sorted {
             if $0.isImage != $1.isImage { return !$0.isImage }
             return $0.text.localizedCaseInsensitiveCompare($1.text) == .orderedAscending
         }
-        default: items = store.sentences.sorted { $0.created > $1.created }
+        default: items = all.sorted { $0.created > $1.created }
         }
         tableView.reloadData()
         if items.isEmpty {

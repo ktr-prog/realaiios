@@ -103,7 +103,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         case .model: return 4
         case .writer: return 4
         case .voice: return 3
-        case .chat: return 1
+        case .chat: return 3
         case .data: return 4
         case .info: return 1
         }
@@ -228,8 +228,17 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 cell.textLabel?.textColor = Theme.accent
             }
         case .chat:
-            cell.textLabel?.text = "Tipp-Verzögerung"
-            cell.detailTextLabel?.text = typingName(Settings.typingSpeed)
+            switch indexPath.row {
+            case 0:
+                cell.textLabel?.text = "Dein Name"
+                cell.detailTextLabel?.text = Settings.userName.isEmpty ? "nicht festgelegt" : Settings.userName
+            case 1:
+                cell.textLabel?.text = "Name der KI"
+                cell.detailTextLabel?.text = Settings.personaName
+            default:
+                cell.textLabel?.text = "Tipp-Verzögerung"
+                cell.detailTextLabel?.text = typingName(Settings.typingSpeed)
+            }
             cell.accessoryType = .disclosureIndicator
         case .data:
             cell.textLabel?.text = ["Gedächtnis löschen", "Erinnerungen über dich löschen", "Gedanken und Erfahrungen löschen", "Chatverlauf löschen"][indexPath.row]
@@ -285,7 +294,11 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             default: break
             }
         case .chat:
-            pickTypingSpeed()
+            switch indexPath.row {
+            case 0: askName(title: "Dein Name", current: Settings.userName) { Settings.userName = $0 }
+            case 1: askName(title: "Name der KI", current: Settings.personaName) { Settings.personaName = $0.isEmpty ? "k-AI" : $0 }
+            default: pickTypingSpeed()
+            }
         case .data:
             confirmClear(indexPath.row)
         case .info:
@@ -338,6 +351,21 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             a.addAction(UIAlertAction(title: "OK", style: .cancel, handler: nil))
             present(a, animated: true, completion: nil)
         }
+    }
+
+    private func askName(title: String, current: String, save: @escaping (String) -> Void) {
+        let a = UIAlertController(title: title, message: "Das Schreib-Modell benutzt den Namen in Antworten, Erinnerungen und im Kalender.", preferredStyle: .alert)
+        a.addTextField { f in
+            f.text = current
+            f.keyboardAppearance = .dark
+            f.autocapitalizationType = .words
+        }
+        a.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+        a.addAction(UIAlertAction(title: "Speichern", style: .default) { [weak self, weak a] _ in
+            save((a?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
+            self?.tableView.reloadData()
+        })
+        present(a, animated: true, completion: nil)
     }
 
     private func startNightShift() {

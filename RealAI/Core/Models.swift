@@ -141,6 +141,8 @@ struct Sentence: Codable {
     var byAI: Bool?
     /// how it sounds, described once by the writing model (tröstend, frech, …)
     var tone: String?
+    /// written by the AI and not yet rated positively: not part of the memory, removed later
+    var pending: Bool?
 
     var isQuestion: Bool { return text.hasSuffix("?") }
     var isImage: Bool { return image != nil }
@@ -209,6 +211,7 @@ final class SentenceStore {
         if let id = idByKey[key], let i = indexByID[id] {
             sentences[i].seen += 1
             sentences[i].byAI = nil      // you wrote it yourself now
+            sentences[i].pending = nil
             scheduleSave()
             return (sentences[i], false)
         }
@@ -223,8 +226,24 @@ final class SentenceStore {
         if let id = idByKey[key], let i = indexByID[id] { return sentences[i] }
         var s = Sentence(id: UUID().uuidString, text: text, key: key)
         s.byAI = true
+        s.pending = true
         insert(s)
         return s
+    }
+
+    /// You rated an AI-written sentence positively: it becomes part of the memory.
+    func confirm(_ id: String) {
+        guard let i = indexByID[id], sentences[i].pending == true else { return }
+        sentences[i].pending = nil
+        scheduleSave()
+    }
+
+    /// Removes AI-written sentences you did not rate positively, except those still in `keep`.
+    @discardableResult
+    func removeUnconfirmed(keep: Set<String>) -> Int {
+        let ids = sentences.filter { $0.pending == true && !keep.contains($0.id) }.map { $0.id }
+        for id in ids { remove(id) }
+        return ids.count
     }
 
     func setTone(id: String, tone: String) {
@@ -236,7 +255,7 @@ final class SentenceStore {
     /// Text sentences without a tone yet (newest first).
     func untoned(limit: Int) -> [Sentence] {
         var out: [Sentence] = []
-        for s in sentences.reversed() where !s.isImage && s.tone == nil {
+        for s in sentences.reversed() where !s.isImage && s.tone == nil && s.pending != true {
             out.append(s)
             if out.count >= limit { break }
         }
@@ -454,6 +473,8 @@ struct ChatMessage: Codable {
     var learnedFrom: Int?
     /// meaning-based reply: its recorded reasoning ("Gedanken")
     var thoughtID: String?
+    /// the AI formulated this itself (shown in italics)
+    var byAI: Bool?
 
     init(kind: Kind, text: String, sentenceID: String? = nil, contextIDs: [String] = [], imageName: String? = nil) {
         self.kind = kind

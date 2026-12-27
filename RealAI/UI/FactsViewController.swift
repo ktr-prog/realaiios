@@ -41,7 +41,7 @@ final class FactsViewController: UITableViewController {
             label.numberOfLines = 0
             label.font = UIFont.systemFont(ofSize: 14)
             label.textColor = Theme.text
-            label.text = "👤 " + p
+            label.text = "👤 " + UserFacts.display(p)
             let box = UIView(frame: CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 10))
             label.translatesAutoresizingMaskIntoConstraints = false
             box.addSubview(label)
@@ -134,7 +134,7 @@ final class FactsViewController: UITableViewController {
         Theme.style(cell)
         let f = store.facts[factIndex(indexPath)]
         cell.textLabel?.numberOfLines = 0
-        cell.textLabel?.text = f.value
+        cell.textLabel?.text = UserFacts.display(f.value)
         var parts: [String] = []
         if let d = f.dateLabel { parts.append("📅 " + d) }
         parts.append("notiert " + ChatDates.header(f.date))

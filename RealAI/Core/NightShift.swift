@@ -21,6 +21,20 @@ final class NightShift {
     Nur was in den Notizen steht, nichts erfinden. Antworte nur mit den Sätzen.
     """
 
+    /// AI-written sentences you did not rate positively are removed; the last 20 AI replies stay
+    /// so you can still swipe them.
+    @discardableResult
+    static func removeUnratedOwnSentences() -> Int {
+        var keep = Set<String>()
+        var n = 0
+        for m in ChatLog.shared.messages.reversed() where m.kind == .ai {
+            if let sid = m.sentenceID { keep.insert(sid) }
+            n += 1
+            if n >= 20 { break }
+        }
+        return SentenceStore.shared.removeUnconfirmed(keep: keep)
+    }
+
     private func set(_ s: String?) {
         step = s
         NotificationCenter.default.post(name: NightShift.didChange, object: nil)
@@ -55,7 +69,8 @@ final class NightShift {
             self.set("Schlechte eigene Sätze werden aussortiert …")
             let bad = SentenceStore.shared.sentences.filter { $0.byAI == true && SemanticMemory.shared.rewardSum(for: $0.id) <= -0.5 }
             for s in bad { SentenceStore.shared.remove(s.id) }
-            self.report.append("🗑 \(bad.count) eigene Sätze aussortiert, die dir nicht gefielen")
+            let unrated = NightShift.removeUnratedOwnSentences()
+            self.report.append("🗑 \(bad.count) eigene Sätze aussortiert, die dir nicht gefielen, \(unrated) unbewertete verworfen")
             // 3. tone of up to 200 sentences
             self.set("Sätze werden beschrieben …")
             let before = MemoryWriter.shared.toneProgress.done

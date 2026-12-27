@@ -13,6 +13,7 @@ final class MemoryWriter {
         var date: Date?
         var hasTime: Bool
         var monthOnly = false
+        var dateRaw: String?
     }
 
     struct Analysis {
@@ -44,6 +45,18 @@ final class MemoryWriter {
         let cal = Calendar.current
         let t = TextTools.folded(raw).replacingOccurrences(of: "ae", with: "a").trimmingCharacters(in: .whitespaces)
         if let d = isoDay.date(from: String(t.prefix(10))) { return (d, false) }
+        let today = cal.startOfDay(for: now)
+        // relative words and weekdays are worked out here, not by the model
+        for (word, days) in [("ubermorgen", 2), ("uebermorgen", 2), ("morgen", 1), ("heute", 0), ("vorgestern", -2), ("gestern", -1)] where t.contains(word) {
+            if let d = cal.date(byAdding: .day, value: days, to: today) { return (d, false) }
+        }
+        let weekdays = ["sonntag", "montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag"]
+        for (i, w) in weekdays.enumerated() where t.contains(w) {
+            let todayIndex = cal.component(.weekday, from: today) - 1
+            var add = (i - todayIndex + 7) % 7
+            if add == 0 { add = 7 }      // "Montag" said on a Monday means next week
+            if let d = cal.date(byAdding: .day, value: add, to: today) { return (d, false) }
+        }
         let nums = t.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap { Int($0) }
         let thisYear = cal.component(.year, from: now)
         let thisMonth = cal.component(.month, from: now)
@@ -83,13 +96,13 @@ final class MemoryWriter {
     stimmung: eins von fröhlich, traurig, wütend, gestresst, ängstlich, verliebt, müde, neutral. Achte auf Emojis.
     anliegen: ein kurzer Satz, was der User meint. Beginnt mit "User".
     antwort: kurze, freundliche Antwort der KI an den User, mit "du", höchstens 15 Wörter.
-    erinnerungen: nur Wichtiges aus der Nachricht über den User (nicht aus dem Verlauf), sonst []. kategorie: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen oder Über mich. text in eigenen Worten, beginnt mit "User". Zeitangaben (Tag, Wochentag, Monat, Uhrzeit) gehören immer mit in den text. datum: JJJJ-MM-TT bei einem bestimmten Tag, nur den Monatsnamen wenn kein Tag genannt ist, sonst leer.
+    erinnerungen: nur Wichtiges aus der Nachricht über den User (nicht aus dem Verlauf), sonst []. kategorie: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen oder Über mich. text in eigenen Worten, beginnt mit "User". Zeitangaben (Tag, Wochentag, Monat, Uhrzeit) gehören immer mit in den text. datum: genau die Zeitangabe aus der Nachricht, z. B. "heute", "morgen", "übermorgen", ein Wochentag, ein Datum oder ein Monat. Ohne Zeitangabe leer.
     Schreib nur, was in der Nachricht steht. Erfinde nichts.
     Beispiele:
     Nachricht: "puh bin total kaputt 😴"
     {"stimmung": "müde", "anliegen": "User ist erschöpft.", "antwort": "Oh je, ruh dich gut aus!", "erinnerungen": []}
-    Nachricht: "im märz zieh ich endlich um 🥳"
-    {"stimmung": "fröhlich", "anliegen": "User freut sich auf den Umzug.", "antwort": "Wie cool, wohin geht's?", "erinnerungen": [{"kategorie": "Termine", "text": "User zieht im März um", "datum": "März"}]}
+    Nachricht: "morgen hab ich zahnarzt 😬"
+    {"stimmung": "ängstlich", "anliegen": "User ist nervös wegen des Zahnarzts.", "antwort": "Du packst das, ich drück dir die Daumen!", "erinnerungen": [{"kategorie": "Termine", "text": "User hat morgen einen Zahnarzttermin", "datum": "morgen"}]}
     """
 
     /// Everything the other parts of Real AI hand to the writing model for one message.
@@ -110,6 +123,8 @@ final class MemoryWriter {
     /// Changes each time: date, profile, memories, your ratings, limits.
     func dynamicPrompt(now: Date, ctx: Context) -> String {
         var s = "Heute ist \(MemoryWriter.weekday.string(from: now))."
+        if !Settings.userName.isEmpty { s += " Der User heißt \(Settings.userName)." }
+        s += " Die KI heißt \(Settings.personaName)."
         if let p = ctx.profile, !p.isEmpty { s += "\nÜber den User: " + p }
         if !ctx.known.isEmpty { s += "\nDas weißt du schon über den User:\n" + ctx.known.prefix(4).map { "- " + $0 }.joined(separator: "\n") }
         if !ctx.boundaries.isEmpty { s += "\nGrenzen des Users, halte dich daran:\n" + ctx.boundaries.prefix(4).map { "- " + $0 }.joined(separator: "\n") }
@@ -270,7 +285,17 @@ final class MemoryWriter {
             }
         }
         var kept: [Note] = []
-        for n in a.notes {
+        let msgFolded = TextTools.folded(message).replacingOccurrences(of: "ae", with: "a")
+        for var n in a.notes {
+            // a date in words ("März", "morgen") must come from your message, not from the instructions
+            if n.date != nil, let raw = n.dateRaw, raw.rangeOfCharacter(from: .decimalDigits) == nil {
+                let w = words(raw.replacingOccurrences(of: "ä", with: "a")).filter { $0.count >= 4 }
+                if !w.isEmpty && !w.contains(where: { msgFolded.contains(String($0.prefix(5))) }) {
+                    a.rejected.append("▫️ Datum „\(raw)“ verworfen (steht nicht in deiner Nachricht)")
+                    n.date = nil
+                    n.monthOnly = false
+                }
+            }
             let w = words(n.text)
             if w.first != "user" {
                 a.rejected.append("▫️ verworfen (nicht in eigenen Worten): \(n.text)")
@@ -340,6 +365,7 @@ final class MemoryWriter {
             }
             var note = Note(category: UserFacts.category(str(item["kategorie"]) ?? ""), text: text, date: date, hasTime: hasTime)
             note.monthOnly = monthOnly && !hasTime
+            note.dateRaw = str(item["datum"])
             a.notes.append(note)
         }
         return a

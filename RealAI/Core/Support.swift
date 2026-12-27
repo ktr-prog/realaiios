@@ -39,6 +39,12 @@ enum Settings {
     }
 
     /// Name of the character (k-AI by default).
+    /// Your name (empty = "User").
+    static var userName: String {
+        get { return defaults.string(forKey: "userName") ?? "" }
+        set { defaults.set(newValue, forKey: "userName") }
+    }
+
     static var personaName: String {
         get { return defaults.string(forKey: "personaName") ?? "k-AI" }
         set { defaults.set(newValue, forKey: "personaName") }

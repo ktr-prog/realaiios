@@ -48,7 +48,7 @@ enum Theme {
 
 // MARK: - Chat bubble
 
-final class BubbleCell: UITableViewCell {
+final class BubbleCell: UITableViewCell, UIGestureRecognizerDelegate {
     static let reuseID = "BubbleCell"
 
     private let header = UILabel()
@@ -85,9 +85,17 @@ final class BubbleCell: UITableViewCell {
     var onLongPress: ((UIView) -> Void)?
     var onReactionTap: ((UIView) -> Void)?
     var onThought: (() -> Void)?
+    /// swipe right = +1 (fits), swipe left = -1 (does not fit); only for AI bubbles
+    var onSwipe: ((Int) -> Void)?
+    private var swipeColor: UIColor?
+    private var passed = false
+    private let haptic = UIImpactFeedbackGenerator(style: .medium)
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        pan.delegate = self
+        contentView.addGestureRecognizer(pan)
         backgroundColor = .clear
         contentView.backgroundColor = .clear
         selectionStyle = .none
@@ -207,6 +215,8 @@ final class BubbleCell: UITableViewCell {
         onLongPress = nil
         onReactionTap = nil
         onThought = nil
+        onSwipe = nil
+        bubble.transform = .identity
         photo.image = nil
     }
 
@@ -282,6 +292,42 @@ final class BubbleCell: UITableViewCell {
         insetBottom.constant = vertical
         insetLeading.constant = horizontal
         insetTrailing.constant = horizontal
+    }
+
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard let pan = g as? UIPanGestureRecognizer else { return true }
+        guard onSwipe != nil else { return false }
+        let v = pan.velocity(in: contentView)
+        return abs(v.x) > abs(v.y) * 1.5
+    }
+
+    @objc private func panned(_ g: UIPanGestureRecognizer) {
+        let dx = max(-110, min(110, g.translation(in: contentView).x))
+        let threshold: CGFloat = 70
+        switch g.state {
+        case .began:
+            swipeColor = bubble.backgroundColor
+            passed = false
+            haptic.prepare()
+        case .changed:
+            bubble.transform = CGAffineTransform(translationX: dx, y: 0)
+            let over = abs(dx) >= threshold
+            if over != passed {
+                passed = over
+                if over { haptic.impactOccurred() }
+            }
+            if over {
+                bubble.backgroundColor = dx > 0 ? UIColor(red: 0.13, green: 0.42, blue: 0.24, alpha: 1)
+                                                : UIColor(red: 0.50, green: 0.15, blue: 0.16, alpha: 1)
+            } else {
+                bubble.backgroundColor = swipeColor
+            }
+        default:
+            let value = passed && g.state == .ended ? (dx > 0 ? 1 : -1) : 0
+            UIView.animate(withDuration: 0.2) { self.bubble.transform = .identity }
+            if value != 0 { onSwipe?(value) } else { bubble.backgroundColor = swipeColor }
+            passed = false
+        }
     }
 
     @objc private func upTapped() { onUp?() }

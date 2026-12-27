@@ -170,6 +170,15 @@ final class UserFacts {
         return Array(out.prefix(limit + 2))
     }
 
+    /// Shows a note with your name instead of "User" (stored notes keep "User").
+    static func display(_ text: String) -> String {
+        let name = Settings.userName
+        guard !name.isEmpty else { return text }
+        var t = text
+        if t.lowercased().hasPrefix("user") { t = name + t.dropFirst(4) }
+        return t.replacingOccurrences(of: " User ", with: " \(name) ").replacingOccurrences(of: "User:", with: "\(name):")
+    }
+
     /// A short profile ("User ist …"), written by the night shift from all notes.
     var profile: String? {
         get { return UserDefaults.standard.string(forKey: "user-profile") }

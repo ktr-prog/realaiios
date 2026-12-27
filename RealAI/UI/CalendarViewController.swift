@@ -136,20 +136,13 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
         }
     }
 
-    private func monthEvents() -> [UserFacts.Fact] {
-        return UserFacts.shared.facts.filter { f in
-            guard let d = f.eventDate, f.monthOnly == true else { return false }
-            return cal.isDate(d, equalTo: month, toGranularity: .month)
-        }
-    }
-
     private func showDetail() {
         let f = DateFormatter()
         f.locale = Locale(identifier: "de_DE")
         f.dateFormat = "EEEE, d. MMMM yyyy"
         var s = f.string(from: selected) + "\n\n"
         if let e = DayJournal.shared.entry(for: selected) {
-            s += "📝 " + e + "\n\n"
+            s += "📝 " + UserFacts.display(e) + "\n\n"
         } else if !DayJournal.shared.messages(on: selected).isEmpty {
             s += cal.isDateInToday(selected) ? "📝 Der Tag läuft noch – morgen wird er zusammengefasst.\n\n"
                                               : "📝 Noch nicht zusammengefasst.\n\n"
@@ -157,21 +150,11 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
             s += "Keine Nachrichten an diesem Tag.\n\n"
         }
         for e in events(on: selected) {
-            s += "📅 " + e.value + (e.eventHasTime == true ? " (" + UserFacts.label(e.eventDate!, monthOnly: false, hasTime: true) + ")" : "") + "\n"
-        }
-        let me = monthEvents()
-        if !me.isEmpty {
-            s += "\nIrgendwann in diesem Monat:\n" + me.map { "📅 " + $0.value }.joined(separator: "\n") + "\n"
-        }
-        // upcoming dates
-        let today = cal.startOfDay(for: Date())
-        let upcoming = UserFacts.shared.facts.filter { ($0.eventDate ?? .distantPast) >= today }
-            .sorted { $0.eventDate! < $1.eventDate! }.prefix(5)
-        if !upcoming.isEmpty {
-            s += "\nDemnächst:\n" + upcoming.map { "• \($0.dateLabel ?? ""): \($0.value)" }.joined(separator: "\n")
+            s += "📅 " + UserFacts.display(e.value) + (e.eventHasTime == true ? " (" + UserFacts.label(e.eventDate!, monthOnly: false, hasTime: true) + ")" : "") + "\n"
         }
         detail.text = s
         summarizeButton.isHidden = DayJournal.shared.messages(on: selected).isEmpty || !WriterService.shared.isReady
+        summarizeButton.setTitle(DayJournal.shared.entry(for: selected) == nil ? "Diesen Tag zusammenfassen" : "↻ Neu zusammenfassen", for: .normal)
     }
 
     @objc private func prevMonth() {
@@ -189,7 +172,6 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
         summarizeButton.setTitle("Schreib-Modell fasst zusammen …", for: .normal)
         DayJournal.shared.summarize(selected) { [weak self] s in
             self?.summarizeButton.isEnabled = true
-            self?.summarizeButton.setTitle("Diesen Tag jetzt zusammenfassen", for: .normal)
             if s == nil { self?.detail.text = (self?.detail.text ?? "") + "\n\n⚠️ Zusammenfassen hat nicht geklappt." }
             self?.reload()
         }

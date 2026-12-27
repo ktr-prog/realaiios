@@ -215,7 +215,7 @@ final class SemanticMemory {
     func choose(message: String, messageVector q: [Float], situation c: [Float], exclude: Set<String>,
                 isQuestion: Bool, date: Date, remembered: [String] = [], recalled: [(String, [Float])] = [],
                 mood: String? = nil, boundaries: [String] = [], ownID: String? = nil,
-                recent: Set<String> = [], ownShare: Double = 0.43) -> (Sentence, Thought)? {
+                recent: Set<String> = [], ownShare: Double = 0.43, echo: [[Float]] = []) -> (Sentence, Thought)? {
         let store = SentenceStore.shared
         let currentKey = TextTools.key(message)
 
@@ -227,8 +227,10 @@ final class SemanticMemory {
         let understood = near.sorted { $0.0 > $1.0 }.prefix(3).map { "„\($0.1)“ \(SemanticMemory.percent($0.0)) %" }
 
         var scored: [(Sentence, Candidate)] = []
-        for s in store.sentences where !s.isImage && !recent.contains(s.id) {
+        for s in store.sentences where !s.isImage && !recent.contains(s.id) && (s.pending != true || s.id == ownID) {
             guard let v = vectors[s.id] else { continue }
+            // never just say back what you have just written
+            if echo.contains(where: { $0.count == v.count && SemanticMemory.dot($0, v) > 0.94 }) { continue }
             // 1. experience: how this sentence did in similar situations
             var exp = 0.0
             var evidence = 0

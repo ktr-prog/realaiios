@@ -17,7 +17,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         _ = WriterService.shared.status   // picks up a running download
         WriterService.shared.warmUp()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { SpeechManager.shared.warmUp() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { DayJournal.shared.catchUp() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+            NightShift.removeUnratedOwnSentences()
+            DayJournal.shared.catchUp()
+        }
         return true
     }
 

@@ -354,7 +354,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             if image == nil { text = "📷 Bild nicht mehr vorhanden" }
         }
         let reactionList = [m.aiReaction, m.userReaction].compactMap { $0 }
-        let own = !isUser && m.sentenceID.flatMap { store.sentence($0)?.byAI } == true
+        let own = !isUser && (m.byAI == true || m.sentenceID.flatMap { store.sentence($0)?.byAI } == true)
         if own { caption = (caption.map { $0 + " · " } ?? "") + "✍️ selbst formuliert" }
         cell.configure(text: text, image: image, isUser: isUser, vote: vote, captionText: caption,
                        headerText: headerText(at: indexPath.row),
@@ -369,6 +369,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
         let id = m.id
         cell.onUp = { [weak self] in self?.vote(messageID: id, value: 1) }
+        if !isUser, m.sentenceID.flatMap({ store.sentence($0) }) != nil {
+            cell.onSwipe = { [weak self] v in self?.vote(messageID: id, value: v) }
+        }
         cell.onDown = { [weak self] in self?.vote(messageID: id, value: -1) }
         cell.onLongPress = { [weak self] source in self?.chooseReaction(messageID: id, source: source) }
         cell.onReactionTap = { [weak self] source in self?.reactionTapped(messageID: id, source: source) }
@@ -651,7 +654,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 turn.analysis = a
                 MemoryWriter.shared.store(a, source: message) { lines, saved in
                     turn.lines = lines
-                    if !saved.isEmpty { self?.appendNote("💾 Gemerkt: " + saved.joined(separator: " · ")) }
+                    if !saved.isEmpty { self?.appendNote("💾 Gemerkt: " + saved.map { UserFacts.display($0) }.joined(separator: " · ")) }
                     self?.annotate(turn)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NightShift.shared.runIfCharging() }
@@ -670,7 +673,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                         let repeats = self?.recentAISentences(5).contains { id in
                             mem.vector(id).map { SemanticMemory.dot($0, v) > 0.96 } ?? false
                         } ?? false
-                        if fit < 0.76 && !turn.askBack {
+                        if fit > 0.94 {
+                            turn.checkLines.append("▫️ eigene Antwort verworfen (sagt nur deine Nachricht nach): \(r)")
+                        } else if fit < 0.76 && !turn.askBack {
                             turn.checkLines.append("▫️ eigene Antwort verworfen (passt nicht zur Nachricht, \(SemanticMemory.percent(fit)) %): \(r)")
                         } else if repeats {
                             turn.checkLines.append("▫️ eigene Antwort verworfen (wiederholt eine der letzten Antworten): \(r)")
@@ -696,6 +701,18 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             if m.kind == .user, let sid = m.sentenceID, current.contains(sid) { continue }
             out.insert((m.kind == .user ? "User: " : "KI: ") + String(m.text.prefix(150)), at: 0)
             if out.count >= limit { break }
+        }
+        return out
+    }
+
+    /// What you wrote in your last `n` messages: the AI does not say it straight back.
+    private func recentUserSentences(_ n: Int) -> Set<String> {
+        var out = Set<String>()
+        var count = 0
+        for m in log.messages.reversed() where m.kind == .user {
+            if let sid = m.sentenceID { out.insert(sid) }
+            count += 1
+            if count >= n { break }
         }
         return out
     }
@@ -749,8 +766,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                                           exclude: Set(context), isQuestion: isQuestion, date: Date(),
                                           remembered: [], recalled: recalled,
                                           mood: turn.analysis?.mood, boundaries: boundaries, ownID: turn.ownID,
-                                          recent: self.recentAISentences(5),
-                                          ownShare: turn.askBack ? 1.5 : 0.43) else {
+                                          recent: self.recentAISentences(5).union(self.recentUserSentences(10)),
+                                          ownShare: turn.askBack ? 1.5 : 0.43,
+                                          echo: vectors) else {
                 self.setTyping(false)
                 self.appendNote("Ich kenne noch keine Sätze, die ich sagen könnte. Schreib mir mehr.")
                 return
@@ -795,6 +813,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             }
             if !s.isImage { self.talk(for: min(4, 0.4 + Double(s.text.count) * 0.05)) }
             var m = ChatMessage(kind: .ai, text: s.text, sentenceID: s.id, contextIDs: context, imageName: s.image)
+            if s.byAI == true { m.byAI = true }
             m.thoughtID = thoughtID
             self.appendMessage(m)
             if Settings.speechEnabled, !s.isImage { self.speech.speak(s.text) }
@@ -808,30 +827,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     // MARK: Voting (swipe right = fits, swipe left = does not fit)
 
-    private func swipeAction(at indexPath: IndexPath, value: Int) -> UISwipeActionsConfiguration? {
-        let none = UISwipeActionsConfiguration(actions: [])
-        guard indexPath.row < log.messages.count else { return none }
-        let m = log.messages[indexPath.row]
-        guard m.kind == .ai, let sid = m.sentenceID, store.sentence(sid) != nil else { return none }
-        let undo = m.vote == value
-        let title = undo ? "Zurück" : (value == 1 ? "Passt" : "Passt nicht")
-        let action = UIContextualAction(style: .normal, title: title) { [weak self] _, _, done in
-            self?.vote(messageID: m.id, value: value)
-            done(true)
-        }
-        action.backgroundColor = value == 1 ? UIColor(red: 0.2, green: 0.65, blue: 0.35, alpha: 1)
-                                            : UIColor(red: 0.85, green: 0.25, blue: 0.25, alpha: 1)
-        let config = UISwipeActionsConfiguration(actions: [action])
-        config.performsFirstActionWithFullSwipe = true
-        return config
-    }
-
     func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        return swipeAction(at: indexPath, value: 1)
+        return UISwipeActionsConfiguration(actions: [])     // swiping is handled by the bubble itself
     }
 
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        return swipeAction(at: indexPath, value: -1)
+        return UISwipeActionsConfiguration(actions: [])
     }
 
     private func vote(messageID: String, value: Int) {
@@ -846,6 +847,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
         m.vote = new
         log.update(m)
+        if new == 1 { store.confirm(sid) }      // an AI-written sentence only enters the memory when it fits
         reloadMessage(messageID)
         if new == 1 { showFace("face_encourage") } else if new == -1 { showFace("face_discourage") }
     }
@@ -930,6 +932,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 }
             }
             let delta = reward(new) - reward(m.userReaction)
+            if reward(new) > 0, let sid = m.sentenceID { store.confirm(sid) }
             if delta != 0 {
                 SemanticMemory.shared.feedback(thoughtID: tid, reward: delta,
                                                note: "Reaktion \(new ?? "entfernt") \(delta > 0 ? "→ passt" : "→ passt eher nicht")")
