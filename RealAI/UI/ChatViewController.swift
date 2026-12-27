@@ -69,7 +69,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "⚙️", style: .plain, target: self, action: #selector(openSettings))
         navigationItem.rightBarButtonItems = [
             UIBarButtonItem(title: "🧠", style: .plain, target: self, action: #selector(openMemory)),
-            UIBarButtonItem(title: "📅", style: .plain, target: self, action: #selector(openCalendar))
+
         ]
         navigationItem.backBarButtonItem = UIBarButtonItem(title: "Chat", style: .plain, target: nil, action: nil)
 
@@ -293,17 +293,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     @objc private func openMemory() {
         field.resignFirstResponder()
-        navigationController?.pushViewController(MemoryViewController(), animated: true)
-    }
-
-    @objc private func openCalendar() {
-        field.resignFirstResponder()
-        navigationController?.pushViewController(CalendarViewController(), animated: true)
-    }
-
-    @objc private func openThoughts() {
-        field.resignFirstResponder()
-        navigationController?.pushViewController(ThoughtsViewController(), animated: true)
+        navigationController?.pushViewController(MemoryHomeViewController(), animated: true)
     }
 
     // MARK: Table
@@ -374,7 +364,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         cell.onDown = { [weak self] in self?.vote(messageID: id, value: -1) }
         cell.onLongPress = { [weak self] source in self?.chooseReaction(messageID: id, source: source) }
         cell.onReactionTap = { [weak self] source in self?.reactionTapped(messageID: id, source: source) }
-        if m.kind == .ai, m.imageName == nil {
+        if let img = image {
+            // tap a picture to see it large, like in a chat app
+            cell.onTap = { [weak self] in self?.present(ImageViewerController(image: img), animated: true, completion: nil) }
+        } else if m.kind == .ai, m.imageName == nil {
             let t = m.text
             cell.onTap = { [weak self] in self?.speech.speak(t) }
         }
@@ -601,6 +594,30 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     /// Reply chosen by meaning and learned experience. The writing model reads the message
     /// (mood, meaning, memories) at the same time and adds its notes to the thought when done.
+    /// A question about a memory that is missing something; asked as soon as the chat allows it.
+    private var pendingQuestion: (text: String, date: Date)?
+
+    private func flushQuestion() {
+        guard let p = pendingQuestion else { return }
+        if Date().timeIntervalSince(p.date) > 24 * 3600 { pendingQuestion = nil; return }
+        // only right after an AI reply, not while it is typing or while you are writing
+        guard !typingVisible, (field.text ?? "").isEmpty,
+              let last = log.messages.last(where: { $0.kind != .note }), last.kind == .ai else { return }
+        pendingQuestion = nil
+        let token = replyToken
+        setTyping(true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+            guard let self = self else { return }
+            self.setTyping(false)
+            guard token == self.replyToken else { self.pendingQuestion = p; return }
+            var m = ChatMessage(kind: .ai, text: p.text)
+            m.byAI = true
+            self.appendMessage(m)
+            self.talk(for: min(4, 0.4 + Double(p.text.count) * 0.05))
+            if Settings.speechEnabled { self.speech.speak(p.text) }
+        }
+    }
+
     /// Mood the writing model read last (it works in the background, so the reply uses the latest one it has).
     private var lastMood: (mood: String, date: Date)?
 
@@ -667,8 +684,14 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 turn.lines = lines
                 if !saved.isEmpty { self.appendNote("💾 Gemerkt: " + saved.map { UserFacts.display($0) }.joined(separator: " · ")) }
                 self.addReplyOptions(a.replies, q: q, situation: situation, turn: turn)
+                // something important is missing in a memory (e.g. when): ask about it
+                if let question = a.question, !saved.isEmpty {
+                    self.pendingQuestion = (question, Date())
+                    turn.checkLines.append("❓ Rückfrage dazu: \(question)")
+                    self.flushQuestion()
+                }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { NightShift.shared.runIfCharging() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MemoryWriter.shared.upkeep() }
         }
     }
 
@@ -806,6 +829,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 guard let self = self else { return }
                 if let img = self.engine.pickImage(query: query, contextIDs: context, date: Date()) {
                     self.showReply(img, context: context, token: token, completion: nil)
+                } else {
+                    self.flushQuestion()
                 }
             }
         }

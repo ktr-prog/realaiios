@@ -25,7 +25,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         NotificationCenter.default.addObserver(self, selector: #selector(modelChanged), name: MeaningService.didChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(voiceChanged), name: SpeechManager.didChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(writerChanged), name: WriterService.didChange, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(writerChanged), name: NightShift.didChange, object: nil)
     }
 
     deinit {
@@ -101,7 +100,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
         case .model: return 4
-        case .writer: return 4
+        case .writer: return 3
         case .voice: return 3
         case .chat: return 3
         case .data: return 4
@@ -186,14 +185,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 cell.textLabel?.text = "Modell"
                 cell.detailTextLabel?.text = writerStatusText
                 cell.accessoryType = .disclosureIndicator
-            } else if indexPath.row == 3 {
-                cell.textLabel?.text = "🌙 Nachtschicht jetzt starten"
-                cell.textLabel?.textColor = writer.isReady && !NightShift.shared.running ? Theme.accent : Theme.secondary
-                if let st = NightShift.shared.step {
-                    cell.detailTextLabel?.text = st
-                } else if let last = NightShift.shared.lastRun {
-                    cell.detailTextLabel?.text = "zuletzt " + ChatDates.header(last)
-                }
             } else if indexPath.row == 1 {
                 cell.textLabel?.text = "Schreib-Modell testen"
                 cell.textLabel?.textColor = writer.isReady ? Theme.accent : Theme.secondary
@@ -281,7 +272,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             switch indexPath.row {
             case 0: writerTapped()
             case 1: testWriter()
-            case 3: startNightShift()
             default: importModel()
             }
         case .voice:
@@ -368,18 +358,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         present(a, animated: true, completion: nil)
     }
 
-    private func startNightShift() {
-        guard writer.isReady else {
-            simpleAlert("Nicht bereit", "Lade zuerst das Schreib-Modell.")
-            return
-        }
-        guard !NightShift.shared.running else { return }
-        NightShift.shared.run { [weak self] in
-            self?.simpleAlert("Nachtschicht fertig", NightShift.shared.report.joined(separator: "\n") +
-                              (UserFacts.shared.profile.map { "\n\nProfil:\n" + $0 } ?? ""))
-        }
-    }
-
     private func testWriter() {
         guard writer.isReady else {
             simpleAlert("Nicht bereit", "Lade zuerst das Schreib-Modell.")
@@ -402,6 +380,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                 if let m = a.mood { msg += "Stimmung: \(m)\n" }
                 if let i = a.intent { msg += "Anliegen: \(i)\n" }
                 for r in a.replies { msg += "Antwortmöglichkeit: \(r)\n" }
+                if let q = a.question { msg += "Rückfrage: \(q)\n" }
                 for n in a.notes { msg += "\(UserFacts.icons[n.category] ?? "•") \(n.category): \(n.text)\n" }
                 for r in a.rejected { msg += r + "\n" }
                 msg += "\nRohausgabe:\n" + (a.raw.isEmpty ? "(leer)" : a.raw)

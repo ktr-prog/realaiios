@@ -19,10 +19,8 @@ final class MemoryViewController: UITableViewController, UISearchResultsUpdating
         super.viewDidLoad()
         title = "Gedächtnis"
         sortControl.selectedSegmentIndex = 0
-        sortControl.addTarget(self, action: #selector(reload), for: .valueChanged)
-        navigationItem.titleView = sortControl
-        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Über dich", style: .plain,
-                                                            target: self, action: #selector(openFacts))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "Sortieren", style: .plain,
+                                                            target: self, action: #selector(pickSort))
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 64
         Theme.style(tableView)
@@ -44,8 +42,18 @@ final class MemoryViewController: UITableViewController, UISearchResultsUpdating
         reload()
     }
 
-    @objc private func openFacts() {
-        navigationController?.pushViewController(FactsViewController(), animated: true)
+    @objc private func pickSort() {
+        let sheet = UIAlertController(title: "Sortieren", message: nil, preferredStyle: .actionSheet)
+        for (i, name) in ["Neueste zuerst", "Älteste zuerst", "A–Z"].enumerated() {
+            let mark = sortControl.selectedSegmentIndex == i ? "✓ " : ""
+            sheet.addAction(UIAlertAction(title: mark + name, style: .default) { [weak self] _ in
+                self?.sortControl.selectedSegmentIndex = i
+                self?.reload()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+        sheet.popoverPresentationController?.barButtonItem = parent?.navigationItem.rightBarButtonItem ?? navigationItem.rightBarButtonItem
+        present(sheet, animated: true, completion: nil)
     }
 
     override func viewWillAppear(_ animated: Bool) {

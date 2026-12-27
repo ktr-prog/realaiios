@@ -21,6 +21,7 @@ final class MemoryWriter {
         var moodRaw: String?
         var intent: String?
         var replies: [String] = []
+        var question: String?           // follow-up question about a memory that is missing something
         var notes: [Note] = []
         var raw: String
         var seconds: Double = 0
@@ -92,17 +93,20 @@ final class MemoryWriter {
     /// Short on purpose: a 350M model gets lost in long rule lists. Never changes, so it is computed once.
     static let fixedPrompt = """
     Du hilfst einer Chat-KI. Lies die Nachricht des Users. Antworte nur mit JSON:
-    {"stimmung": "", "anliegen": "", "antworten": ["", ""], "erinnerungen": [{"kategorie": "", "text": "", "datum": ""}]}
+    {"stimmung": "", "anliegen": "", "antworten": ["", ""], "erinnerungen": [{"kategorie": "", "text": "", "datum": ""}], "rueckfrage": ""}
     stimmung: eins von fröhlich, traurig, wütend, gestresst, ängstlich, verliebt, müde, neutral. Achte auf Emojis.
     anliegen: ein kurzer Satz, was der User meint. Beginnt mit "User".
     antworten: zwei verschiedene kurze, freundliche Antworten, die die KI auf die Nachricht geben könnte, mit "du", je höchstens 15 Wörter.
-    erinnerungen: nur Wichtiges aus der Nachricht über den User (nicht aus dem Verlauf), sonst []. kategorie: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen oder Über mich. text in eigenen Worten, beginnt mit "User". Zeitangaben (Tag, Wochentag, Monat, Uhrzeit) gehören immer mit in den text. datum: genau die Zeitangabe aus der Nachricht, z. B. "heute", "morgen", "übermorgen", ein Wochentag, ein Datum oder ein Monat. Ohne Zeitangabe leer.
+    erinnerungen: nur Wichtiges über den User aus der Nachricht, sonst []. kategorie: Gefühle, Erlebnisse, Termine, Grenzen, Vorlieben, Personen oder Über mich.
+    text: eine kurze, vollständige Notiz in eigenen Worten mit allen Details (was, wer, wann, wo). Beginnt mit "User". Zeitangaben gehören mit in den text.
+    datum: genau die Zeitangabe aus der Nachricht, z. B. "heute", "morgen", ein Wochentag, ein Datum oder ein Monat. Ohne Zeitangabe leer.
+    rueckfrage: wenn bei einer Erinnerung etwas Wichtiges fehlt (z. B. wann oder mit wem), eine kurze Frage an den User mit "du". Sonst leer.
     Schreib nur, was in der Nachricht steht. Erfinde nichts.
     Beispiele:
     Nachricht: "puh bin total kaputt 😴"
-    {"stimmung": "müde", "anliegen": "User ist erschöpft.", "antworten": ["Oh je, ruh dich gut aus!", "Was hat dich so geschafft?"], "erinnerungen": []}
+    {"stimmung": "müde", "anliegen": "User ist erschöpft.", "antworten": ["Oh je, ruh dich gut aus!", "Was hat dich so geschafft?"], "erinnerungen": [], "rueckfrage": ""}
     Nachricht: "morgen hab ich zahnarzt 😬"
-    {"stimmung": "ängstlich", "anliegen": "User ist nervös wegen des Zahnarzts.", "antworten": ["Du packst das, ich drück dir die Daumen!", "Hast du Angst vor dem Termin?"], "erinnerungen": [{"kategorie": "Termine", "text": "User hat morgen einen Zahnarzttermin", "datum": "morgen"}]}
+    {"stimmung": "ängstlich", "anliegen": "User ist nervös wegen des Zahnarzts.", "antworten": ["Du packst das, ich drück dir die Daumen!", "Hast du Angst vor dem Termin?"], "erinnerungen": [{"kategorie": "Termine", "text": "User hat morgen einen Zahnarzttermin", "datum": "morgen"}], "rueckfrage": "Um wie viel Uhr musst du hin?"}
     """
 
     /// Everything the other parts of Real AI hand to the writing model for one message.
@@ -147,7 +151,7 @@ final class MemoryWriter {
         if !ctx.history.isEmpty { user += "Verlauf:\n" + ctx.history.joined(separator: "\n") + "\n" }
         user += "Nachricht: \"\(message.replacingOccurrences(of: "\"", with: "'"))\""
         WriterService.shared.generate(fixedSystem: MemoryWriter.fixedPrompt, system: dynamicPrompt(now: now, ctx: ctx),
-                                      user: user, maxTokens: 140) { text, error, seconds in
+                                      user: user, maxTokens: 230) { text, error, seconds in
             var a = MemoryWriter.parse(text ?? "", now: now)
             a.seconds = seconds
             if let e = error { a.error = e }
@@ -192,14 +196,40 @@ final class MemoryWriter {
         step(0)
     }
 
-    /// While the phone is charging, all sentences get described bit by bit.
-    func describeWhileCharging() {
-        UIDevice.current.isBatteryMonitoringEnabled = true
-        let state = UIDevice.current.batteryState
-        guard state == .charging || state == .full, UIApplication.shared.applicationState == .active else { return }
-        describeSentences(count: 10) { [weak self] in
-            guard !SentenceStore.shared.untoned(limit: 1).isEmpty else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.describeWhileCharging() }
+    // MARK: Upkeep (runs by itself after each message, in the background)
+
+    static let profilePrompt = """
+    Fasse zusammen, was du über den User weißt, in höchstens drei kurzen Sätzen. Dritte Person, beginne mit "User". \
+    Nur was in den Notizen steht, nichts erfinden. Antworte nur mit den Sätzen.
+    """
+
+    private var factsAtProfile: Int {
+        get { return UserDefaults.standard.integer(forKey: "facts-at-profile") }
+        set { UserDefaults.standard.set(newValue, forKey: "facts-at-profile") }
+    }
+
+    /// Merges memories that mean the same, describes a few sentences, renews the profile when there is news.
+    func upkeep() {
+        UserFacts.shared.mergeSimilar()
+        describeSentences(count: 3) { [weak self] in
+            guard let self = self else { return }
+            let n = UserFacts.shared.facts.count
+            if n > 0 && (UserFacts.shared.profile == nil || abs(n - self.factsAtProfile) >= 3) {
+                self.writeProfile { self.factsAtProfile = n }
+            }
+        }
+    }
+
+    private func writeProfile(_ done: @escaping () -> Void) {
+        let notes = UserFacts.shared.facts.suffix(30).map { f -> String in
+            "- \(f.category): \(f.value)" + (f.dateLabel.map { " (\($0))" } ?? "")
+        }
+        WriterService.shared.generate(fixedSystem: MemoryWriter.profilePrompt, system: "",
+                                      user: "Notizen:\n" + notes.joined(separator: "\n"), maxTokens: 100) { out, _, _ in
+            var p = (out ?? "").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            p = p.trimmingCharacters(in: CharacterSet(charactersIn: "\"„“"))
+            if p.lowercased().hasPrefix("user"), p.count > 10 { UserFacts.shared.profile = String(p.prefix(400)) }
+            done()
         }
     }
 
@@ -216,6 +246,55 @@ final class MemoryWriter {
     }
 
     // MARK: Checking what it wrote
+
+    /// Reads the fields of JSON that does not parse (missing commas, cut off, …): goes through the
+    /// quoted strings in order and assigns them to the known keys.
+    static func loose(_ text: String) -> [String: Any]? {
+        var tokens: [String] = []
+        var current = ""
+        var inString = false, escaped = false
+        for c in text {
+            if inString {
+                if escaped { current.append(c); escaped = false }
+                else if c == "\\" { escaped = true }
+                else if c == "\"" { tokens.append(current); current = ""; inString = false }
+                else { current.append(c) }
+            } else if c == "\"" { inString = true }
+        }
+        if inString && !current.isEmpty { tokens.append(current) }
+        let keys: Set<String> = ["stimmung", "anliegen", "antworten", "antwort", "erinnerungen", "kategorie", "text", "datum", "uhrzeit", "rueckfrage"]
+        var root: [String: Any] = [:]
+        var answers: [String] = []
+        var notes: [[String: Any]] = []
+        var i = 0
+        var section = ""
+        while i < tokens.count {
+            let t = tokens[i]
+            let next: String? = i + 1 < tokens.count && !keys.contains(tokens[i + 1]) ? tokens[i + 1] : nil
+            switch t {
+            case "stimmung", "anliegen", "rueckfrage":
+                if let n = next { root[t] = n; i += 1 }
+                section = t
+            case "antworten", "antwort":
+                section = "antworten"
+            case "erinnerungen":
+                section = "erinnerungen"
+            case "kategorie":
+                notes.append([:])
+                if let n = next { notes[notes.count - 1]["kategorie"] = n; i += 1 }
+            case "text", "datum", "uhrzeit":
+                if notes.isEmpty { notes.append([:]) }
+                if let n = next { notes[notes.count - 1][t] = n; i += 1 }
+            default:
+                if section == "antworten" { answers.append(t) }
+            }
+            i += 1
+        }
+        if !answers.isEmpty { root["antworten"] = answers }
+        let complete = notes.filter { $0["text"] != nil }
+        if !complete.isEmpty { root["erinnerungen"] = complete }
+        return root.isEmpty ? nil : root
+    }
 
     /// Closes brackets and strings of a JSON text that was cut off.
     static func repaired(_ text: String) -> String {
@@ -315,6 +394,9 @@ final class MemoryWriter {
             }
         }
         a.notes = kept
+        if let qn = a.question, a.notes.isEmpty || leaked(qn, allowed: allowed) || words(qn).contains("user") {
+            a.question = nil
+        }
     }
 
     static func parse(_ raw: String, now: Date) -> Analysis {
@@ -331,6 +413,7 @@ final class MemoryWriter {
             if let data = candidate.data(using: .utf8),
                let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { root = obj; break }
         }
+        if root == nil { root = loose(body) }       // broken JSON: read the fields one by one
         guard let root = root else {
             a.error = "Antwort war kein gültiges JSON"
             return a
@@ -343,6 +426,7 @@ final class MemoryWriter {
         a.moodRaw = str(root["stimmung"])
         a.mood = SemanticMemory.match(a.moodRaw, in: SemanticMemory.moods)
         a.intent = str(root["anliegen"])
+        a.question = str(root["rueckfrage"]).flatMap { $0.contains("?") ? $0 : nil }
         if let list = root["antworten"] as? [Any] {
             a.replies = list.compactMap { str($0) }
         } else if let one = str(root["antwort"]) ?? str(root["antworten"]) {
@@ -372,6 +456,15 @@ final class MemoryWriter {
             var note = Note(category: UserFacts.category(str(item["kategorie"]) ?? ""), text: text, date: date, hasTime: hasTime)
             note.monthOnly = monthOnly && !hasTime
             note.dateRaw = str(item["datum"])
+            // "morgen" in a stored note would be wrong tomorrow: write the real date instead
+            if let d = date, let raw = note.dateRaw, raw.rangeOfCharacter(from: .decimalDigits) == nil,
+               note.text.range(of: raw, options: .caseInsensitive) != nil, !monthOnly {
+                let f = DateFormatter()
+                f.locale = Locale(identifier: "de_DE")
+                f.dateFormat = "EEEE, dd.MM.yyyy"
+                note.text = note.text.replacingOccurrences(of: raw, with: "am " + f.string(from: d), options: .caseInsensitive)
+                    .replacingOccurrences(of: "am am ", with: "am ")
+            }
             a.notes.append(note)
         }
         return a

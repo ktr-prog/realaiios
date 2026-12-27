@@ -179,8 +179,8 @@ final class BubbleCell: UITableViewCell {
         reactionTrailing = reactionButton.centerXAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -2)
         photoWidth = photo.widthAnchor.constraint(equalToConstant: 220)
         photoHeight = photo.heightAnchor.constraint(equalToConstant: 220)
-        photoWidth.priority = UILayoutPriority(999)
-        photoHeight.priority = UILayoutPriority(999)
+        photoWidth.priority = .required
+        photoHeight.priority = .required
         insetTop = stack.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 9)
         insetBottom = bubble.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: 9)
         insetLeading = stack.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 14)
@@ -238,10 +238,12 @@ final class BubbleCell: UITableViewCell {
             photo.isHidden = false
             label.isHidden = true
             photo.image = img
-            let w = min(220, maxBubbleWidth - 6)
-            let ratio = img.size.width > 0 ? img.size.height / img.size.width : 1
-            photoWidth.constant = w
-            photoHeight.constant = min(320, max(80, w * ratio))
+            // keep the picture's own proportions: at most 230 wide and 300 high
+            let maxW = min(230, maxBubbleWidth - 6), maxH: CGFloat = 300
+            let iw = max(1, img.size.width), ih = max(1, img.size.height)
+            let scale = min(maxW / iw, maxH / ih)
+            photoWidth.constant = max(60, floor(iw * scale))
+            photoHeight.constant = max(60, floor(ih * scale))
             photoWidth.isActive = true
             photoHeight.isActive = true
             setInsets(vertical: 3, horizontal: 3)

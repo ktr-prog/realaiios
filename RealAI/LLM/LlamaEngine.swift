@@ -211,6 +211,7 @@ final class WriterModel {
     /// computed states of fixed instructions (at most two: reading messages, describing sentences)
     private var cache: [String: (state: [UInt8], count: Int)] = [:]
     private var cacheOrder: [String] = []
+    private let useStateCache = false
 
     func setThreads(_ n: Int32) {
         if let c = ctx { llama_set_n_threads(c, n, n) }
@@ -227,7 +228,9 @@ final class WriterModel {
         llama_memory_clear(mem, true)
         var pos = 0
         var restored = false
-        if let c = cache[prefix], !c.state.isEmpty {
+        // restoring a saved state turned out to be unreliable for this hybrid model (broken JSON),
+        // so the instructions are computed fully every time (it runs in the background anyway)
+        if useStateCache, let c = cache[prefix], !c.state.isEmpty {
             let n = c.state.withUnsafeBufferPointer { llama_state_seq_set_data(ctx, $0.baseAddress, $0.count, 0) }
             if n > 0 { pos = c.count; restored = true } else { llama_memory_clear(mem, true) }
         }
@@ -235,6 +238,7 @@ final class WriterModel {
             let pt = tokenize(prefix)
             try feed(pt, start: 0, wantLogits: false)
             pos = pt.count
+            if useStateCache {
             let size = llama_state_seq_get_size(ctx, 0)
             var buf = [UInt8](repeating: 0, count: size)
             let got = buf.withUnsafeMutableBufferPointer { llama_state_seq_get_data(ctx, $0.baseAddress, size, 0) }
@@ -243,6 +247,7 @@ final class WriterModel {
                 cacheOrder.removeAll { $0 == prefix }
                 cacheOrder.append(prefix)
                 while cacheOrder.count > 2 { cache[cacheOrder.removeFirst()] = nil }
+            }
             }
         }
         var tokens = tokenize(rest)
