@@ -681,7 +681,6 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         // the chat of the last 48 hours (as much as fits)
         ctx.history = historyLines(before: context, hours: 48, maxChars: 1200)
         ctx.boundaries = UserFacts.shared.facts.filter { $0.category == "Grenzen" }.map { $0.value }
-        ctx.profile = UserFacts.shared.profile
         MemoryWriter.shared.analyze(message: message, ctx: ctx, now: Date()) { [weak self] a in
             guard let self = self else { return }
             turn.analysis = a

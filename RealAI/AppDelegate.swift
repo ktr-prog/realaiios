@@ -16,6 +16,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         self.window = window
         _ = WriterService.shared.status   // picks up a running download
         WriterService.shared.warmUp()
+        UserFacts.dropProfile()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { SpeechManager.shared.warmUp() }
         return true
     }

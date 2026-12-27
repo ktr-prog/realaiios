@@ -116,11 +116,10 @@ final class MemoryWriter {
         var good: [(String, String)] = []          // rated situations: (your message, reply you liked)
         var bad: [(String, String)] = []           // … and one you did not like
         var boundaries: [String] = []
-        var profile: String?
         var askBack = false                        // nothing like this known yet: ask back
 
         var allText: [String] {
-            return history + known + good.flatMap { [$0.0, $0.1] } + bad.flatMap { [$0.0, $0.1] } + boundaries + [profile ?? ""]
+            return history + known + good.flatMap { [$0.0, $0.1] } + bad.flatMap { [$0.0, $0.1] } + boundaries
         }
     }
 
@@ -129,7 +128,6 @@ final class MemoryWriter {
         var s = "Heute ist \(MemoryWriter.weekday.string(from: now))."
         if !Settings.userName.isEmpty { s += " Der User heißt \(Settings.userName)." }
         s += " Die KI heißt \(Settings.personaName)."
-        if let p = ctx.profile, !p.isEmpty { s += "\nÜber den User: " + p }
         if !ctx.known.isEmpty { s += "\nDas weißt du schon über den User:\n" + ctx.known.prefix(4).map { "- " + $0 }.joined(separator: "\n") }
         if !ctx.boundaries.isEmpty { s += "\nGrenzen des Users, halte dich daran:\n" + ctx.boundaries.prefix(4).map { "- " + $0 }.joined(separator: "\n") }
         if !ctx.good.isEmpty {
@@ -198,38 +196,9 @@ final class MemoryWriter {
 
     // MARK: Upkeep (runs by itself after each message, in the background)
 
-    static let profilePrompt = """
-    Fasse zusammen, was du über den User weißt, in höchstens drei kurzen Sätzen. Dritte Person, beginne mit "User". \
-    Nur was in den Notizen steht, nichts erfinden. Antworte nur mit den Sätzen.
-    """
-
-    private var factsAtProfile: Int {
-        get { return UserDefaults.standard.integer(forKey: "facts-at-profile") }
-        set { UserDefaults.standard.set(newValue, forKey: "facts-at-profile") }
-    }
-
-    /// Merges memories that mean the same, describes a few sentences, renews the profile when there is news.
+    /// Describes a few stored sentences (tone) after each message.
     func upkeep() {
-        describeSentences(count: 3) { [weak self] in
-            guard let self = self else { return }
-            let n = UserFacts.shared.facts.count
-            if n > 0 && (UserFacts.shared.profile == nil || abs(n - self.factsAtProfile) >= 3) {
-                self.writeProfile { self.factsAtProfile = n }
-            }
-        }
-    }
-
-    private func writeProfile(_ done: @escaping () -> Void) {
-        let notes = UserFacts.shared.facts.suffix(30).map { f -> String in
-            "- \(f.category): \(f.value)" + (f.dateLabel.map { " (\($0))" } ?? "")
-        }
-        WriterService.shared.generate(fixedSystem: MemoryWriter.profilePrompt, system: "",
-                                      user: "Notizen:\n" + notes.joined(separator: "\n"), maxTokens: 100) { out, _, _ in
-            var p = (out ?? "").replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-            p = p.trimmingCharacters(in: CharacterSet(charactersIn: "\"„“"))
-            if p.lowercased().hasPrefix("user"), p.count > 10 { UserFacts.shared.profile = String(p.prefix(400)) }
-            done()
-        }
+        describeSentences(count: 3)
     }
 
     var toneProgress: (done: Int, total: Int) {

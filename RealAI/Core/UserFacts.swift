@@ -212,9 +212,10 @@ final class UserFacts {
     }
 
     /// A short profile ("User ist …"), written by the night shift from all notes.
-    var profile: String? {
-        get { return UserDefaults.standard.string(forKey: "user-profile") }
-        set { UserDefaults.standard.set(newValue, forKey: "user-profile") }
+    /// (the written profile was removed – it was never right; the old value is deleted)
+    static func dropProfile() {
+        UserDefaults.standard.removeObject(forKey: "user-profile")
+        UserDefaults.standard.removeObject(forKey: "facts-at-profile")
     }
 
     /// Merges notes of the same category that mean the same (night shift). Returns how many were merged.
