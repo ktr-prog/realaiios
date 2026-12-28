@@ -146,12 +146,12 @@ final class MoodModel {
             var total: [Int: Double] = [:]
             for p in list { for (l, x) in p { total[l, default: 0] += x / Double(list.count) } }
             let score = total.reduce(0.0) { $0 + Double($1.key) * $1.value }
-            let shares = MoodModel.levels.map { ($0, total[$0] ?? 0) }
+            let dist = MoodModel.levels.map { ($0, total[$0] ?? 0) }
             if let own = overrides[key] {
-                out[key] = DayMood(score: list.isEmpty ? Double(own) : score, level: own, shares: shares,
+                out[key] = DayMood(score: list.isEmpty ? Double(own) : score, level: own, shares: dist,
                                    messages: list.count, byYou: true)
             } else if !list.isEmpty {
-                out[key] = DayMood(score: score, level: max(1, min(5, Int(score.rounded()))), shares: shares,
+                out[key] = DayMood(score: score, level: max(1, min(5, Int(score.rounded()))), shares: dist,
                                    messages: list.count, byYou: false)
             }
         }
