@@ -57,9 +57,9 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
         card.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(card)
 
-        monthLabel.font = UIFont.systemFont(ofSize: 24, weight: .bold)
+        monthLabel.font = Theme.pixel(26)
         monthLabel.textColor = Theme.text
-        yearLabel.font = UIFont.systemFont(ofSize: 24, weight: .regular)
+        yearLabel.font = Theme.pixel(26)
         yearLabel.textColor = Theme.secondary
         let prev = arrow("‹", #selector(prevMonth))
         let next = arrow("›", #selector(nextMonth))
@@ -72,7 +72,7 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
         let weekdays = UIStackView(arrangedSubviews: ["MO", "DI", "MI", "DO", "FR", "SA", "SO"].map { t -> UILabel in
             let l = UILabel()
             l.text = t
-            l.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+            l.font = Theme.pixel(12)
             l.textColor = Theme.secondary
             l.textAlignment = .center
             return l
@@ -158,7 +158,7 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
     private func arrow(_ t: String, _ sel: Selector) -> UIButton {
         let b = UIButton(type: .system)
         b.setTitle(t, for: .normal)
-        b.titleLabel?.font = UIFont.systemFont(ofSize: 30, weight: .light)
+        b.titleLabel?.font = Theme.pixel(30)
         b.tintColor = Theme.accent
         b.widthAnchor.constraint(equalToConstant: 36).isActive = true
         b.addTarget(self, action: sel, for: .touchUpInside)
@@ -290,6 +290,13 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
         return section == 0 ? "Stimmung" : sections[section - 1].0
     }
 
+    func tableView(_ tableView: UITableView, willDisplayHeaderView view: UIView, forSection section: Int) {
+        if let h = view as? UITableViewHeaderFooterView {
+            h.textLabel?.font = Theme.pixel(14)
+            h.textLabel?.textColor = Theme.secondary
+        }
+    }
+
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         if section == 0 { return 1 }
         return max(sections[section - 1].1.count, section == 1 ? 1 : 0)
@@ -297,39 +304,16 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
 
     private func pct(_ x: Double) -> String { return "\(Int((x * 100).rounded())) %" }
 
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section == 0, let m = selectedMood else { return }
-        let day = selected
-        let sheet = UIAlertController(title: "Wie war der Tag?", message: "Die App lernt daraus, welche Nachrichten zu welcher Stimmung gehören.", preferredStyle: .actionSheet)
-        for level in MoodModel.levels {
-            let mark = level == m.level ? "  ✓" : ""
-            let action = UIAlertAction(title: "\(level) – " + (MoodFace.names[level] ?? "") + mark, style: .default) { _ in
-                MoodModel.shared.correct(day: day, to: level)
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-            }
-            action.setValue(MoodFace.image(level: level, size: 30), forKey: "image")
-            sheet.addAction(action)
-        }
-        if m.byYou {
-            sheet.addAction(UIAlertAction(title: "Wieder automatisch", style: .destructive) { _ in
-                MoodModel.shared.resetOverride(day: day)
-            })
-        }
-        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
-        sheet.popoverPresentationController?.sourceView = list
-        sheet.popoverPresentationController?.sourceRect = list.rectForRow(at: indexPath)
-        present(sheet, animated: true, completion: nil)
-    }
-
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         Theme.style(cell)
         if indexPath.section == 0 {
             cell.textLabel?.numberOfLines = 0
             cell.detailTextLabel?.numberOfLines = 0
+            cell.detailTextLabel?.font = Theme.pixel(13)
             cell.detailTextLabel?.textColor = Theme.secondary
             guard let m = selectedMood else {
+                cell.textLabel?.font = Theme.pixel(16)
                 cell.textLabel?.text = MoodModel.shared.isReady ? "Keine Nachrichten an diesem Tag" : "Das Bedeutungs-Modell wird für die Stimmung gebraucht"
                 cell.textLabel?.textColor = Theme.secondary
                 cell.selectionStyle = .none
@@ -337,18 +321,20 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
             }
             let name = MoodFace.names[m.level] ?? ""
             cell.imageView?.image = MoodFace.image(level: m.level, size: 42)
-            cell.textLabel?.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
+            cell.textLabel?.font = Theme.pixel(21)
             cell.textLabel?.textColor = MoodFace.color(m.level)
             cell.textLabel?.text = name + (m.messages > 0 ? String(format: " · %.1f von 5", m.score).replacingOccurrences(of: ".", with: ",") : "")
             var detail = m.shares.filter { $0.1 >= 0.03 }.map { "\(MoodFace.names[$0.0] ?? "") \(pct($0.1))" }.joined(separator: " · ")
             if !detail.isEmpty { detail += "\n" }
-            detail += m.byYou ? "✓ von dir festgelegt – tippen zum Ändern" : "aus \(m.messages) Nachrichten – stimmt nicht? Tippen zum Ändern"
+            detail += "aus \(m.messages) Nachrichten" + (m.corrected > 0 ? ", \(m.corrected) davon von dir festgelegt" : "") +
+                      " · ändern kannst du es am Smiley neben deinen Nachrichten"
             cell.detailTextLabel?.text = detail
-            cell.accessoryType = .disclosureIndicator
+            cell.selectionStyle = .none
             return cell
         }
         let items = sections[indexPath.section - 1].1
         guard indexPath.row < items.count else {
+            cell.textLabel?.font = Theme.pixel(16)
             cell.textLabel?.text = "Nichts eingetragen"
             cell.textLabel?.textColor = Theme.secondary
             cell.selectionStyle = .none
@@ -357,6 +343,8 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
         let f = items[indexPath.row]
         let icon = UserFacts.icons[f.category] ?? "•"
         cell.textLabel?.numberOfLines = 0
+        cell.textLabel?.font = Theme.pixel(16)
+        cell.detailTextLabel?.font = Theme.pixel(13)
         cell.textLabel?.text = icon + "  " + UserFacts.display(f.value)
         cell.detailTextLabel?.text = [f.category, f.dateLabel].compactMap { $0 }.joined(separator: " · ")
         cell.detailTextLabel?.textColor = CalendarViewController.color(for: f.category)
@@ -410,7 +398,7 @@ private final class CalendarDayCell: UICollectionViewCell {
     func configure(day: Int?, mood: Int?, dots colors: [UIColor], today: Bool, selected: Bool, weekend: Bool) {
         number.text = day.map(String.init) ?? ""
         moodView.image = mood.map { MoodFace.image(level: $0, size: 21) }
-        number.font = UIFont.systemFont(ofSize: 17, weight: today || selected ? .semibold : .regular)
+        number.font = Theme.pixel(18)
         if selected {
             circle.backgroundColor = today ? Theme.destructive : Theme.text
             number.textColor = today ? .white : .black

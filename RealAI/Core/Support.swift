@@ -39,6 +39,12 @@ enum Settings {
     }
 
     /// Name of the character (k-AI by default).
+    /// Mood face next to each of your messages in the chat.
+    static var showMessageMood: Bool {
+        get { return defaults.object(forKey: "showMessageMood") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "showMessageMood") }
+    }
+
     /// Your name (empty = "User").
     static var userName: String {
         get { return defaults.string(forKey: "userName") ?? "" }

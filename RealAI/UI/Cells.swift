@@ -4,10 +4,10 @@ import UIKit
 enum Theme {
     static let background = UIColor(white: 0.0, alpha: 1)
 
-    /// Pixel font of the chat (VT323, SIL Open Font License), in the style of the Real AI face.
-    /// VT323 is small per point, so sizes are scaled up a little.
+    /// Pixel font of the chat bubbles and the calendar (Pixelify Sans, SIL Open Font License),
+    /// in the style of the Real AI face.
     static func pixel(_ size: CGFloat, italic: Bool = false) -> UIFont {
-        guard let base = UIFont(name: "VT323-Regular", size: size * 1.3) else {
+        guard let base = UIFont(name: "PixelifySans-Regular", size: size) else {
             return italic ? UIFont.italicSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size)
         }
         guard italic else { return base }
@@ -99,6 +99,9 @@ final class BubbleCell: UITableViewCell {
     var onThought: (() -> Void)?
     /// swipe right = +1 (fits), swipe left = -1 (does not fit); only for AI bubbles
     var onSwipe: ((Int) -> Void)?
+    /// tap on the mood face next to one of your messages
+    var onMoodTap: ((UIView) -> Void)?
+    private let moodButton = UIButton(type: .custom)
     private var swipeColor: UIColor?
     private var passed = false
     private let haptic = UIImpactFeedbackGenerator(style: .medium)
@@ -181,6 +184,18 @@ final class BubbleCell: UITableViewCell {
         footer.addArrangedSubview(caption)
 
         maxWidth = bubble.widthAnchor.constraint(lessThanOrEqualToConstant: 520)
+        // mood face (left of your bubble)
+        moodButton.translatesAutoresizingMaskIntoConstraints = false
+        moodButton.imageView?.contentMode = .scaleAspectFit
+        moodButton.addTarget(self, action: #selector(moodTapped), for: .touchUpInside)
+        moodButton.isHidden = true
+        contentView.addSubview(moodButton)
+        NSLayoutConstraint.activate([
+            moodButton.trailingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: -4),
+            moodButton.centerYAnchor.constraint(equalTo: bubble.centerYAnchor),
+            moodButton.widthAnchor.constraint(equalToConstant: 30),
+            moodButton.heightAnchor.constraint(equalToConstant: 26)
+        ])
         bubbleLeading = bubble.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14)
         bubbleTrailing = bubble.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -14)
         footerLeading = footer.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 4)
@@ -223,6 +238,8 @@ final class BubbleCell: UITableViewCell {
         super.prepareForReuse()
         onUp = nil
         onDown = nil
+        onMoodTap = nil
+        moodButton.isHidden = true
         onTap = nil
         onLongPress = nil
         onReactionTap = nil
@@ -235,8 +252,15 @@ final class BubbleCell: UITableViewCell {
     /// vote: nil hides the 👍/👎 buttons (your own bubbles); otherwise your current vote (-1, 0, +1).
     func configure(text: String, image: UIImage?, isUser: Bool, vote: Int?, captionText: String?,
                    headerText: String?, reactions: String?, maxBubbleWidth: CGFloat, showThought: Bool = false,
-                   italic: Bool = false) {
+                   italic: Bool = false, mood: Int? = nil, moodCorrected: Bool = false) {
         thoughtButton.isHidden = !showThought
+        if let m = mood, isUser {
+            moodButton.setImage(MoodFace.image(level: m, size: moodCorrected ? 24 : 21), for: .normal)
+            moodButton.alpha = moodCorrected ? 1 : 0.85
+            moodButton.isHidden = false
+        } else {
+            moodButton.isHidden = true
+        }
         label.font = Theme.pixel(16, italic: italic)
         header.text = headerText
         header.isHidden = (headerText == nil)
@@ -343,6 +367,8 @@ final class BubbleCell: UITableViewCell {
             passed = false
         }
     }
+
+    @objc private func moodTapped() { onMoodTap?(moodButton) }
 
     @objc private func upTapped() { onUp?() }
     @objc private func thoughtTapped() { onThought?() }

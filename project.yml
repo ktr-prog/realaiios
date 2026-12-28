@@ -39,7 +39,7 @@ targets:
         CFBundleShortVersionString: "2.0"
         UILaunchStoryboardName: LaunchScreen
         UIUserInterfaceStyle: Dark
-        UIAppFonts: [VT323-Regular.ttf]
+        UIAppFonts: [PixelifySans-Regular.ttf]
         UIStatusBarStyle: UIStatusBarStyleLightContent
         UIFileSharingEnabled: true
         NSPhotoLibraryUsageDescription: Damit du Real AI Bilder schicken kannst.

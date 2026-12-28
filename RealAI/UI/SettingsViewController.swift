@@ -82,7 +82,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         switch Section(rawValue: section)! {
         case .model: return 4
         case .voice: return 3
-        case .chat: return 3
+        case .chat: return 4
         case .data: return 4
         case .info: return 1
         }
@@ -188,6 +188,14 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             case 1:
                 cell.textLabel?.text = "Name der KI"
                 cell.detailTextLabel?.text = Settings.personaName
+            case 3:
+                cell.textLabel?.text = "Stimmungs-Smiley an Nachrichten"
+                let sw = UISwitch()
+                sw.isOn = Settings.showMessageMood
+                sw.addTarget(self, action: #selector(moodSwitchChanged(_:)), for: .valueChanged)
+                cell.accessoryView = sw
+                cell.selectionStyle = .none
+                return cell
             default:
                 cell.textLabel?.text = "Tipp-Verzögerung"
                 cell.detailTextLabel?.text = typingName(Settings.typingSpeed)
@@ -208,6 +216,10 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             cell.selectionStyle = .none
         }
         return cell
+    }
+
+    @objc private func moodSwitchChanged(_ sender: UISwitch) {
+        Settings.showMessageMood = sender.isOn
     }
 
     @objc private func speechSwitchChanged(_ sender: UISwitch) {
@@ -243,6 +255,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             switch indexPath.row {
             case 0: askName(title: "Dein Name", current: Settings.userName) { Settings.userName = $0 }
             case 1: askName(title: "Name der KI", current: Settings.personaName) { Settings.personaName = $0.isEmpty ? "k-AI" : $0 }
+            case 3: break
             default: pickTypingSpeed()
             }
         case .data:

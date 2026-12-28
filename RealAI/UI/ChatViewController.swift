@@ -44,7 +44,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         titleBox.translatesAutoresizingMaskIntoConstraints = false
         titleBox.addSubview(face)
         thinkBubble.translatesAutoresizingMaskIntoConstraints = false
-        thinkBubble.font = Theme.pixel(11)
+        thinkBubble.font = UIFont.italicSystemFont(ofSize: 11)
         thinkBubble.textColor = Theme.secondary
         thinkBubble.backgroundColor = Theme.aiBubble
         thinkBubble.layer.cornerRadius = 9
@@ -140,6 +140,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     @objc private func updateMoodFace() {
         MoodModel.shared.prepare { [weak self] in
             guard let self = self else { return }
+            if Settings.showMessageMood, let rows = self.tableView.indexPathsForVisibleRows {
+                UIView.performWithoutAnimation { self.tableView.reloadRows(at: rows.filter { $0.row < self.log.messages.count }, with: .none) }
+            }
             let key = MoodModel.dayKey.string(from: Date())
             let level = MoodModel.shared.moods()[key]?.level
             let changed = level != self.moodLevel || self.face.image == nil
@@ -257,7 +260,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         field.layer.cornerRadius = 18
         field.layer.borderWidth = 0.5
         field.layer.borderColor = Theme.separator.cgColor
-        field.font = Theme.pixel(16)
+        field.font = UIFont.systemFont(ofSize: 16)
         field.textColor = Theme.text
         field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 36))
         field.leftViewMode = .always
@@ -270,7 +273,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
         sendButton.translatesAutoresizingMaskIntoConstraints = false
         sendButton.setTitle("Senden", for: .normal)
-        sendButton.titleLabel?.font = Theme.pixel(16)
+        sendButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 16)
         sendButton.addTarget(self, action: #selector(sendTapped), for: .touchUpInside)
         sendButton.setContentHuggingPriority(.required, for: .horizontal)
         inputBar.addSubview(sendButton)
@@ -393,7 +396,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         cell.configure(text: text, image: image, isUser: isUser, vote: vote, captionText: caption,
                        headerText: headerText(at: indexPath.row),
                        reactions: reactionList.isEmpty ? nil : reactionList.joined(separator: " "),
-                       maxBubbleWidth: maxBubbleWidth, showThought: thoughtID != nil, italic: own)
+                       maxBubbleWidth: maxBubbleWidth, showThought: thoughtID != nil, italic: own,
+                       mood: Settings.showMessageMood ? MoodModel.shared.level(of: m) : nil,
+                       moodCorrected: MoodModel.shared.isCorrected(m))
         if let tid = thoughtID {
             cell.onThought = { [weak self] in
                 guard let t = SemanticMemory.shared.thought(tid) else { return }
@@ -408,6 +413,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
         cell.onDown = { [weak self] in self?.vote(messageID: id, value: -1) }
         cell.onLongPress = { [weak self] source in self?.chooseReaction(messageID: id, source: source) }
+        cell.onMoodTap = { [weak self] source in self?.chooseMood(messageID: id, source: source) }
         cell.onReactionTap = { [weak self] source in self?.reactionTapped(messageID: id, source: source) }
         if let img = image {
             // tap a picture to see it large, like in a chat app
@@ -748,6 +754,37 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
         reloadMessage(messageID)
         if new == 1 { showFace("face_encourage") } else if new == -1 { showFace("face_discourage") }
+    }
+
+    // MARK: Mood of a message
+
+    /// You set how this message felt; the day's overall mood (face at the top, calendar) follows.
+    private func chooseMood(messageID: String, source: UIView) {
+        guard let i = log.index(of: messageID) else { return }
+        let m = log.messages[i]
+        let current = MoodModel.shared.level(of: m)
+        let sheet = UIAlertController(title: "Wie war diese Nachricht gemeint?",
+                                      message: "Daraus lernt die App, deine Stimmung zu lesen.", preferredStyle: .actionSheet)
+        for level in MoodModel.levels {
+            let mark = level == current ? "  ✓" : ""
+            let action = UIAlertAction(title: "\(level) – " + (MoodFace.names[level] ?? "") + mark, style: .default) { [weak self] _ in
+                MoodModel.shared.correct(m, to: level)
+                UISelectionFeedbackGenerator().selectionChanged()
+                self?.reloadMessage(messageID)
+            }
+            action.setValue(MoodFace.image(level: level, size: 30), forKey: "image")
+            sheet.addAction(action)
+        }
+        if MoodModel.shared.isCorrected(m) {
+            sheet.addAction(UIAlertAction(title: "Wieder automatisch", style: .destructive) { [weak self] _ in
+                MoodModel.shared.resetCorrection(m)
+                self?.reloadMessage(messageID)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+        sheet.popoverPresentationController?.sourceView = source
+        sheet.popoverPresentationController?.sourceRect = source.bounds
+        present(sheet, animated: true, completion: nil)
     }
 
     // MARK: Reactions
