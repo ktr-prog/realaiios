@@ -22,6 +22,8 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
     private let list = UITableView(frame: .zero, style: .grouped)
     private var gridHeight: NSLayoutConstraint!
     private var sections: [(String, [UserFacts.Fact])] = []
+    private var dayMoods: [String: MoodModel.DayMood] = [:]
+    private var selectedMood: MoodModel.DayMood? { return dayMoods[MoodModel.dayKey.string(from: selected)] }
 
     static func color(for category: String) -> UIColor {
         switch category {
@@ -129,12 +131,19 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         reload()     // memories may have changed
+        MoodModel.shared.prepare { [weak self] in self?.reload() }
+        NotificationCenter.default.addObserver(self, selector: #selector(reload), name: MoodModel.didChange, object: nil)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        NotificationCenter.default.removeObserver(self, name: MoodModel.didChange, object: nil)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let rows = CGFloat((days.count + 6) / 7)
-        let h = rows * (cellSide + 2)
+        let h = rows * (cellSide + 12)
         if abs(gridHeight.constant - h) > 0.5 {
             gridHeight.constant = h
             grid.collectionViewLayout.invalidateLayout()
@@ -187,6 +196,7 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
     }
 
     @objc private func reload() {
+        dayMoods = MoodModel.shared.moods()
         let first = cal.date(from: cal.dateComponents([.year, .month], from: month))!
         let count = cal.range(of: .day, in: .month, for: first)!.count
         let offset = (cal.component(.weekday, from: first) - cal.firstWeekday + 7) % 7
@@ -248,18 +258,19 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "day", for: indexPath) as! CalendarDayCell
         if let d = days[indexPath.item] {
             let colors = entries(on: d).prefix(3).map { CalendarViewController.color(for: $0.category) }
-            cell.configure(day: cal.component(.day, from: d), dots: Array(colors), today: cal.isDateInToday(d),
+            let mood = dayMoods[MoodModel.dayKey.string(from: d)].map { MoodModel.emoji[$0.mood] ?? "" }
+            cell.configure(day: cal.component(.day, from: d), mood: mood, dots: Array(colors), today: cal.isDateInToday(d),
                            selected: cal.isDate(d, inSameDayAs: selected),
                            weekend: cal.isDateInWeekend(d))
         } else {
-            cell.configure(day: nil, dots: [], today: false, selected: false, weekend: false)
+            cell.configure(day: nil, mood: nil, dots: [], today: false, selected: false, weekend: false)
         }
         return cell
     }
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
-        return CGSize(width: floor(collectionView.bounds.width / 7), height: cellSide)
+        return CGSize(width: floor(collectionView.bounds.width / 7), height: cellSide + 10)
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -271,20 +282,69 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
 
     // MARK: List
 
-    func numberOfSections(in tableView: UITableView) -> Int { return sections.count }
+    // section 0 = the day's mood, then the sections with memories
+
+    func numberOfSections(in tableView: UITableView) -> Int { return sections.count + 1 }
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        return sections[section].0
+        return section == 0 ? "Stimmung" : sections[section - 1].0
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return max(sections[section].1.count, section == 0 ? 1 : 0)
+        if section == 0 { return 1 }
+        return max(sections[section - 1].1.count, section == 1 ? 1 : 0)
+    }
+
+    private func pct(_ x: Double) -> String { return "\(Int((x * 100).rounded())) %" }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.section == 0, let m = selectedMood else { return }
+        let day = selected
+        let sheet = UIAlertController(title: "Wie war der Tag?", message: "Die App lernt daraus, welche Nachrichten zu welcher Stimmung gehören.", preferredStyle: .actionSheet)
+        for mood in MoodModel.moods {
+            let mark = mood == m.mood ? "  ✓" : ""
+            sheet.addAction(UIAlertAction(title: (MoodModel.emoji[mood] ?? "") + " " + mood.capitalized + mark, style: .default) { _ in
+                MoodModel.shared.correct(day: day, to: mood)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            })
+        }
+        if m.byYou {
+            sheet.addAction(UIAlertAction(title: "Wieder automatisch", style: .destructive) { _ in
+                MoodModel.shared.resetOverride(day: day)
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
+        sheet.popoverPresentationController?.sourceView = list
+        sheet.popoverPresentationController?.sourceRect = list.rectForRow(at: indexPath)
+        present(sheet, animated: true, completion: nil)
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         Theme.style(cell)
-        let items = sections[indexPath.section].1
+        if indexPath.section == 0 {
+            cell.textLabel?.numberOfLines = 0
+            cell.detailTextLabel?.numberOfLines = 0
+            cell.detailTextLabel?.textColor = Theme.secondary
+            guard let m = selectedMood else {
+                cell.textLabel?.text = MoodModel.shared.isReady ? "Keine Nachrichten an diesem Tag" : "Das Bedeutungs-Modell wird für die Stimmung gebraucht"
+                cell.textLabel?.textColor = Theme.secondary
+                cell.selectionStyle = .none
+                return cell
+            }
+            let share = m.shares.first(where: { $0.0 == m.mood })?.1
+            cell.textLabel?.font = UIFont.systemFont(ofSize: 20, weight: .semibold)
+            cell.textLabel?.text = (MoodModel.emoji[m.mood] ?? "") + "  " + m.mood.capitalized + (share.map { " · " + pct($0) } ?? "")
+            var detail = m.shares.filter { $0.0 != m.mood && $0.1 >= 0.03 }.prefix(4)
+                .map { (MoodModel.emoji[$0.0] ?? "") + " " + $0.0 + " " + pct($0.1) }.joined(separator: " · ")
+            if !detail.isEmpty { detail += "\n" }
+            detail += m.byYou ? "✓ von dir festgelegt – tippen zum Ändern" : "aus \(m.messages) Nachrichten – stimmt nicht? Tippen zum Ändern"
+            cell.detailTextLabel?.text = detail
+            cell.accessoryType = .disclosureIndicator
+            return cell
+        }
+        let items = sections[indexPath.section - 1].1
         guard indexPath.row < items.count else {
             cell.textLabel?.text = "Nichts eingetragen"
             cell.textLabel?.textColor = Theme.secondary
@@ -305,6 +365,7 @@ final class CalendarViewController: UIViewController, UICollectionViewDataSource
 private final class CalendarDayCell: UICollectionViewCell {
     private let circle = UIView()
     private let number = UILabel()
+    private let moodLabel = UILabel()
     private let dots = UIStackView()
 
     override init(frame: CGRect) {
@@ -315,6 +376,10 @@ private final class CalendarDayCell: UICollectionViewCell {
         number.translatesAutoresizingMaskIntoConstraints = false
         number.textAlignment = .center
         contentView.addSubview(number)
+        moodLabel.translatesAutoresizingMaskIntoConstraints = false
+        moodLabel.font = UIFont.systemFont(ofSize: 13)
+        moodLabel.textAlignment = .center
+        contentView.addSubview(moodLabel)
         dots.axis = .horizontal
         dots.spacing = 3
         dots.translatesAutoresizingMaskIntoConstraints = false
@@ -326,8 +391,10 @@ private final class CalendarDayCell: UICollectionViewCell {
             circle.heightAnchor.constraint(equalToConstant: 34),
             number.centerXAnchor.constraint(equalTo: circle.centerXAnchor),
             number.centerYAnchor.constraint(equalTo: circle.centerYAnchor),
+            moodLabel.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            moodLabel.topAnchor.constraint(equalTo: circle.bottomAnchor, constant: -1),
             dots.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            dots.topAnchor.constraint(equalTo: circle.bottomAnchor, constant: 1),
+            dots.topAnchor.constraint(equalTo: moodLabel.bottomAnchor, constant: 0),
             dots.heightAnchor.constraint(equalToConstant: 5)
         ])
     }
@@ -336,8 +403,9 @@ private final class CalendarDayCell: UICollectionViewCell {
         fatalError("init(coder:) is not used")
     }
 
-    func configure(day: Int?, dots colors: [UIColor], today: Bool, selected: Bool, weekend: Bool) {
+    func configure(day: Int?, mood: String?, dots colors: [UIColor], today: Bool, selected: Bool, weekend: Bool) {
         number.text = day.map(String.init) ?? ""
+        moodLabel.text = mood ?? " "
         number.font = UIFont.systemFont(ofSize: 17, weight: today || selected ? .semibold : .regular)
         if selected {
             circle.backgroundColor = today ? Theme.destructive : Theme.text

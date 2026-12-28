@@ -769,7 +769,8 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 self.log.update(m)
             }
             self.tableView.reloadData()
-            MeaningService.shared.ensureVectors([newID]) {}
+            MoodModel.shared.forget(sid)
+            MeaningService.shared.ensureVectors([newID]) { MoodModel.shared.forget(newID) }
         })
         present(alert, animated: true, completion: nil)
     }
