@@ -3,6 +3,18 @@ import UIKit
 /// Fixed dark theme (iOS 12 has no system dark mode, so the colours are set by hand).
 enum Theme {
     static let background = UIColor(white: 0.0, alpha: 1)
+
+    /// Pixel font of the chat (VT323, SIL Open Font License), in the style of the Real AI face.
+    /// VT323 is small per point, so sizes are scaled up a little.
+    static func pixel(_ size: CGFloat, italic: Bool = false) -> UIFont {
+        guard let base = UIFont(name: "VT323-Regular", size: size * 1.3) else {
+            return italic ? UIFont.italicSystemFont(ofSize: size) : UIFont.systemFont(ofSize: size)
+        }
+        guard italic else { return base }
+        // the pixel font has no italic: slant it
+        let matrix = CGAffineTransform(a: 1, b: 0, c: 0.2, d: 1, tx: 0, ty: 0)
+        return UIFont(descriptor: base.fontDescriptor.withMatrix(matrix), size: base.pointSize)
+    }
     static let surface = UIColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1)
     static let surfaceHighlight = UIColor(red: 0.20, green: 0.20, blue: 0.22, alpha: 1)
     static let separator = UIColor(white: 0.25, alpha: 1)
@@ -101,7 +113,7 @@ final class BubbleCell: UITableViewCell {
         selectionStyle = .none
 
         header.translatesAutoresizingMaskIntoConstraints = false
-        header.font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        header.font = Theme.pixel(12)
         header.textColor = Theme.secondary
         header.textAlignment = .center
         contentView.addSubview(header)
@@ -125,7 +137,7 @@ final class BubbleCell: UITableViewCell {
         stack.addArrangedSubview(photo)
 
         label.numberOfLines = 0
-        label.font = UIFont.systemFont(ofSize: 16)
+        label.font = Theme.pixel(16)
         label.textColor = Theme.text
         label.setContentHuggingPriority(.required, for: .horizontal)
         stack.addArrangedSubview(label)
@@ -164,7 +176,7 @@ final class BubbleCell: UITableViewCell {
         thoughtButton.addTarget(self, action: #selector(thoughtTapped), for: .touchUpInside)
         footer.addArrangedSubview(thoughtButton)
 
-        caption.font = UIFont.systemFont(ofSize: 11)
+        caption.font = Theme.pixel(11)
         caption.textColor = Theme.secondary
         footer.addArrangedSubview(caption)
 
@@ -225,7 +237,7 @@ final class BubbleCell: UITableViewCell {
                    headerText: String?, reactions: String?, maxBubbleWidth: CGFloat, showThought: Bool = false,
                    italic: Bool = false) {
         thoughtButton.isHidden = !showThought
-        label.font = italic ? UIFont.italicSystemFont(ofSize: 16) : UIFont.systemFont(ofSize: 16)
+        label.font = Theme.pixel(16, italic: italic)
         header.text = headerText
         header.isHidden = (headerText == nil)
         headerTop.constant = headerText == nil ? 2 : 12
@@ -397,7 +409,7 @@ final class TypingCell: UITableViewCell {
         stack.alignment = .center
         content.addArrangedSubview(stack)
 
-        preview.font = UIFont.italicSystemFont(ofSize: 16)
+        preview.font = Theme.pixel(16, italic: true)
         preview.textColor = Theme.secondary
         preview.isHidden = true
         content.addArrangedSubview(preview)
@@ -459,7 +471,7 @@ final class NoteCell: UITableViewCell {
         label.translatesAutoresizingMaskIntoConstraints = false
         label.numberOfLines = 0
         label.textAlignment = .center
-        label.font = UIFont.systemFont(ofSize: 12)
+        label.font = Theme.pixel(12)
         label.textColor = Theme.secondary
         contentView.addSubview(label)
 

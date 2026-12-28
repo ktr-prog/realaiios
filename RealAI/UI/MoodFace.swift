@@ -30,6 +30,24 @@ enum MoodFace {
 
     private static var cache: [String: UIImage] = [:]
 
+    /// The whole 32×32 face as a template image (its colour comes from the image view's tint),
+    /// for the face in the middle of the chat.
+    static func full(level: Int, size: CGFloat) -> UIImage {
+        let l = max(1, min(5, level))
+        let key = "full-\(l)-\(size)"
+        if let img = cache[key] { return img }
+        let px = size / 32
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        let img = renderer.image { ctx in
+            UIColor.white.setFill()
+            for (row, from, to) in eyes + mouth(l) {
+                ctx.fill(CGRect(x: CGFloat(from) * px, y: CGFloat(row) * px, width: CGFloat(to - from + 1) * px, height: px))
+            }
+        }.withRenderingMode(.alwaysTemplate)
+        cache[key] = img
+        return img
+    }
+
     /// Only the part with eyes and mouth (columns 4…27, rows 5…20 of the grid), so it reads well when small.
     /// `size` is the width; the height is 2/3 of it.
     static func image(level: Int, size: CGFloat) -> UIImage {

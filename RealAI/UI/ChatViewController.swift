@@ -13,7 +13,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private let field = UITextField()
     private let sendButton = UIButton(type: .system)
     private let photoButton = UIButton(type: .system)
-    private let face = UIImageView(image: UIImage(named: "face_neutral"))
+    private let face = UIImageView()
     private let thinkBubble = UILabel()
     private var faceReset: DispatchWorkItem?
     private var talkTimer: Timer?
@@ -44,7 +44,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         titleBox.translatesAutoresizingMaskIntoConstraints = false
         titleBox.addSubview(face)
         thinkBubble.translatesAutoresizingMaskIntoConstraints = false
-        thinkBubble.font = UIFont.italicSystemFont(ofSize: 11)
+        thinkBubble.font = Theme.pixel(11)
         thinkBubble.textColor = Theme.secondary
         thinkBubble.backgroundColor = Theme.aiBubble
         thinkBubble.layer.cornerRadius = 9
@@ -63,6 +63,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         ])
         navigationItem.titleView = titleBox
         NotificationCenter.default.addObserver(self, selector: #selector(speechStarted), name: SpeechManager.started, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(updateMoodFace), name: MoodModel.didChange, object: nil)
+        face.tintColor = ChatViewController.realAIGreen
+        face.image = restingFace
+        updateMoodFace()
         NotificationCenter.default.addObserver(self, selector: #selector(speechFinished), name: SpeechManager.finished, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(speechFailed(_:)), name: SpeechManager.failed, object: nil)
 
@@ -117,22 +121,53 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     // MARK: Face: talking and thinking
 
+    /// Today's mood (1…5) shown in the face: its expression and colour. nil = no messages today yet.
+    private var moodLevel: Int?
+
+    private static let realAIGreen = UIColor(red: 34 / 255, green: 177 / 255, blue: 76 / 255, alpha: 1)
+
+    /// The face's pixel images are one colour, so they are tinted with the mood colour.
+    private static func template(_ name: String) -> UIImage? {
+        return UIImage(named: name)?.withRenderingMode(.alwaysTemplate)
+    }
+
+    private var restingFace: UIImage? {
+        if let l = moodLevel { return MoodFace.full(level: l, size: 64) }
+        return ChatViewController.template("face_neutral")
+    }
+
+    /// Reads today's mood again (after each message of yours, and when a day was corrected).
+    @objc private func updateMoodFace() {
+        MoodModel.shared.prepare { [weak self] in
+            guard let self = self else { return }
+            let key = MoodModel.dayKey.string(from: Date())
+            let level = MoodModel.shared.moods()[key]?.level
+            let changed = level != self.moodLevel || self.face.image == nil
+            self.moodLevel = level
+            UIView.transition(with: self.face, duration: changed ? 0.4 : 0, options: .transitionCrossDissolve, animations: {
+                self.face.tintColor = level.map { MoodFace.color($0) } ?? ChatViewController.realAIGreen
+                if self.talkTimer == nil && self.faceReset == nil { self.face.image = self.restingFace }
+            }, completion: nil)
+        }
+    }
+
     /// Moves the mouth for `duration` seconds (or while the voice is speaking).
     private func talk(for duration: TimeInterval) {
         talkUntil = max(talkUntil, Date().addingTimeInterval(duration))
         guard talkTimer == nil else { return }
         faceReset?.cancel()
+        faceReset = nil
         let t = Timer(timeInterval: 0.13, repeats: true) { [weak self] timer in
             guard let self = self else { timer.invalidate(); return }
             if Date() > self.talkUntil && !self.speech.isSpeaking {
                 timer.invalidate()
                 self.talkTimer = nil
-                self.face.image = UIImage(named: "face_neutral")
+                self.face.image = self.restingFace
                 return
             }
             self.talkFrame = (self.talkFrame + 1) % 4
-            let frames = ["face_talk1", "face_talk2", "face_talk1", "face_neutral"]
-            self.face.image = UIImage(named: frames[self.talkFrame])
+            let frames = ["face_talk1", "face_talk2", "face_talk1"]
+            self.face.image = self.talkFrame < 3 ? ChatViewController.template(frames[self.talkFrame]) : self.restingFace
         }
         RunLoop.main.add(t, forMode: .common)
         talkTimer = t
@@ -167,8 +202,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private func showFace(_ name: String) {
         guard talkTimer == nil else { return }
         faceReset?.cancel()
-        face.image = UIImage(named: name)
-        let work = DispatchWorkItem { [weak self] in self?.face.image = UIImage(named: "face_neutral") }
+        faceReset = nil
+        face.image = ChatViewController.template(name)
+        let work = DispatchWorkItem { [weak self] in
+            self?.faceReset = nil
+            self?.face.image = self?.restingFace
+        }
         faceReset = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
@@ -218,7 +257,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         field.layer.cornerRadius = 18
         field.layer.borderWidth = 0.5
         field.layer.borderColor = Theme.separator.cgColor
-        field.font = UIFont.systemFont(ofSize: 16)
+        field.font = Theme.pixel(16)
         field.textColor = Theme.text
         field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 36))
         field.leftViewMode = .always
@@ -231,7 +270,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
         sendButton.translatesAutoresizingMaskIntoConstraints = false
         sendButton.setTitle("Senden", for: .normal)
-        sendButton.titleLabel?.font = UIFont.boldSystemFont(ofSize: 16)
+        sendButton.titleLabel?.font = Theme.pixel(16)
         sendButton.addTarget(self, action: #selector(sendTapped), for: .touchUpInside)
         sendButton.setContentHuggingPriority(.required, for: .horizontal)
         inputBar.addSubview(sendButton)
@@ -572,6 +611,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         setTyping(true)
         let ids = context + [answered, before].compactMap { $0 }
         MeaningService.shared.ensureVectors(ids) { [weak self] in
+            self?.updateMoodFace()      // your new message changes today's mood right away
             self?.meaningReplyStep(query: query, context: context, token: token, answered: answered, before: before)
         }
     }
