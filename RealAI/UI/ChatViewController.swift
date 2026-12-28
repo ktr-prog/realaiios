@@ -560,21 +560,6 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
-    /// What the writing model read in one message; it may arrive before or after the reply.
-    private final class Turn {
-        var analysis: MemoryWriter.Analysis?
-        var lines: [String] = []
-        var thoughtID: String?
-        var proceeded = false
-        var ownID: String?              // reply the writing model formulated (stored, italic)
-        var intentVector: [Float]?      // meaning of "what you mean", in the writing model's words
-        var checkLines: [String] = []   // self-check of the own reply
-        var askBack = false
-        var exampleLines: [String] = []
-        var moodGuess: String?          // mood read from an earlier message (the writing model is not waited for)
-        var ownTexts: [String] = []     // new reply options added to the memory
-    }
-
     private static func average(_ vectors: [[Float]]) -> [Float]? {
         guard let first = vectors.first else { return nil }
         var sum = [Float](repeating: 0, count: first.count)
@@ -582,175 +567,13 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         return SemanticMemory.normalized(sum)
     }
 
-    private var writerHintShown = false
-
-    private func writerStatusText(_ a: MemoryWriter.Analysis) -> String {
-        var t = a.error.map { "Schreib-Modell: \($0)" } ?? "gelesen vom Schreib-Modell"
-        t += String(format: " · %.1f s", a.seconds)
-        if !a.raw.isEmpty { t += "\n✍️ Rohausgabe: " + String(a.raw.prefix(600)) }
-        return t
-    }
-
-    private func annotate(_ turn: Turn) {
-        guard let tid = turn.thoughtID, let a = turn.analysis else { return }
-        SemanticMemory.shared.annotate(thoughtID: tid, mood: a.mood, intent: a.intent, remembered: turn.lines + turn.checkLines,
-                                       writer: writerStatusText(a))
-        SemanticMemory.shared.setOwnOptions(thoughtID: tid, texts: turn.ownTexts, askedBack: turn.askBack, examples: turn.exampleLines)
-    }
-
-    /// Reply chosen by meaning and learned experience. The writing model reads the message
-    /// (mood, meaning, memories) at the same time and adds its notes to the thought when done.
-    /// A question about a memory that is missing something; asked as soon as the chat allows it.
-    private var pendingQuestion: (text: String, date: Date)?
-
-    private func flushQuestion() {
-        guard let p = pendingQuestion else { return }
-        if Date().timeIntervalSince(p.date) > 24 * 3600 { pendingQuestion = nil; return }
-        // only right after an AI reply, not while it is typing or while you are writing
-        guard !typingVisible, (field.text ?? "").isEmpty,
-              let last = log.messages.last(where: { $0.kind != .note }), last.kind == .ai else { return }
-        pendingQuestion = nil
-        let token = replyToken
-        setTyping(true)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
-            guard let self = self else { return }
-            self.setTyping(false)
-            guard token == self.replyToken else { self.pendingQuestion = p; return }
-            var m = ChatMessage(kind: .ai, text: p.text)
-            m.byAI = true
-            self.appendMessage(m)
-            self.talk(for: min(4, 0.4 + Double(p.text.count) * 0.05))
-            if Settings.speechEnabled { self.speech.speak(p.text) }
-        }
-    }
-
-    /// Mood the writing model read last (it works in the background, so the reply uses the latest one it has).
-    private var lastMood: (mood: String, date: Date)?
-
-    /// Reply chosen by meaning and learned experience – right away. The writing model works in the
-    /// background: it notes memories and dates and adds new reply options to the memory for later.
+    /// Reply chosen by the meaning model from what it learned – nothing else is involved.
     private func meaningReply(query: String, context: [String], token: Int, answered: String?, before: String?) {
         setTyping(true)
         let ids = context + [answered, before].compactMap { $0 }
-        let turn = Turn()
         MeaningService.shared.ensureVectors(ids) { [weak self] in
-            guard let self = self else { return }
-            if let lm = self.lastMood, Date().timeIntervalSince(lm.date) < 30 * 60 { turn.moodGuess = lm.mood }
-            turn.proceeded = true
-            self.meaningReplyStep(query: query, context: context, token: token, answered: answered, before: before, turn: turn)
-            self.backgroundWriter(query: query, context: context, answered: answered, turn: turn)
+            self?.meaningReplyStep(query: query, context: context, token: token, answered: answered, before: before)
         }
-    }
-
-    private func backgroundWriter(query: String, context: [String], answered: String?, turn: Turn) {
-        guard WriterService.shared.isReady else {
-            if !writerHintShown {
-                writerHintShown = true
-                appendNote("Ohne Schreib-Modell merke ich mir nichts, lese keine Stimmung und lerne keine neuen Antworten dazu. Du kannst es in den Einstellungen laden.")
-            }
-            return
-        }
-        let text = context.compactMap { store.sentence($0)?.text }.joined(separator: "\n")
-        let message = text.isEmpty ? query : text
-        guard MemoryWriter.worthReading(message) else {
-            var a = MemoryWriter.Analysis(raw: "")
-            a.error = "Nachricht zu kurz, nicht gelesen"
-            turn.analysis = a
-            annotate(turn)
-            return
-        }
-        let mem = SemanticMemory.shared
-        var ctx = MemoryWriter.Context()
-        let q = ChatViewController.average(context.compactMap { mem.vector($0) })
-        var situation: [Float]?
-        if let q = q {
-            ctx.known = UserFacts.shared.recall(situation: q, now: Date()).map { f in f.dateLabel.map { "\(f.value) (\($0))" } ?? f.value }
-            let c = mem.situation(latest: q, previous: answered.flatMap { mem.vector($0) })
-            situation = c
-            // rated situations like this one as a model for the new reply options
-            let ex = mem.examples(near: c)
-            ctx.good = ex.good
-            ctx.bad = ex.bad
-            turn.exampleLines = ex.good.map { "👍 „\($0.0)“ → „\($0.1)“" } + ex.bad.map { "👎 „\($0.0)“ → „\($0.1)“" }
-            // nothing like it known yet: one option is a question back
-            if SentenceStore.shared.sentences.count > 5 && mem.familiarity(q, exclude: Set(context)) < 0.83 {
-                ctx.askBack = true
-                turn.askBack = true
-            }
-        }
-        // the chat of the last 48 hours (as much as fits)
-        ctx.history = historyLines(before: context, hours: 48, maxChars: 1200)
-        ctx.boundaries = UserFacts.shared.facts.filter { $0.category == "Grenzen" }.map { $0.value }
-        MemoryWriter.shared.analyze(message: message, ctx: ctx, now: Date()) { [weak self] a in
-            guard let self = self else { return }
-            turn.analysis = a
-            if let m = a.mood { self.lastMood = (m, Date()) }
-            MemoryWriter.shared.store(a, source: message) { lines, saved in
-                turn.lines = lines
-                if !saved.isEmpty { self.appendNote("💾 Gemerkt: " + saved.map { UserFacts.display($0) }.joined(separator: " · ")) }
-                self.addReplyOptions(a.replies, q: q, situation: situation, turn: turn)
-                // something important is missing in a memory (e.g. when): ask about it
-                if let question = a.question, !saved.isEmpty {
-                    self.pendingQuestion = (question, Date())
-                    turn.checkLines.append("❓ Rückfrage dazu: \(question)")
-                    self.flushQuestion()
-                }
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MemoryWriter.shared.upkeep() }
-        }
-    }
-
-    /// New reply options go into the memory (italic when used) and are linked to this kind of situation,
-    /// so they come into the draw in similar conversations later.
-    private func addReplyOptions(_ replies: [String], q: [Float]?, situation: [Float]?, turn: Turn) {
-        guard !replies.isEmpty, MeaningService.shared.isReady else {
-            annotate(turn)
-            return
-        }
-        let mem = SemanticMemory.shared
-        MeaningService.shared.embed(replies) { [weak self] vectors in
-            guard let self = self else { return }
-            var added: [String] = []
-            for (i, r) in replies.enumerated() {
-                guard i < vectors.count, let v = vectors[i] else { continue }
-                let fit = q.map { SemanticMemory.dot($0, v) } ?? 1
-                let repeats = self.recentAISentences(5).contains { id in mem.vector(id).map { SemanticMemory.dot($0, v) > 0.96 } ?? false }
-                if fit > 0.94 {
-                    turn.checkLines.append("▫️ Antwortmöglichkeit verworfen (sagt nur deine Nachricht nach): \(r)")
-                } else if fit < 0.76 && !turn.askBack {
-                    turn.checkLines.append("▫️ Antwortmöglichkeit verworfen (passt nicht zur Nachricht, \(SemanticMemory.percent(fit)) %): \(r)")
-                } else if repeats {
-                    turn.checkLines.append("▫️ Antwortmöglichkeit verworfen (wiederholt eine der letzten Antworten): \(r)")
-                } else {
-                    let own = SentenceStore.shared.addAI(r)
-                    mem.setVector(v, for: own)
-                    if let c = situation {
-                        mem.addExperience(sentenceID: own.id, context: c, reward: 0.5,
-                                          reason: "vom Schreib-Modell für so eine Situation formuliert")
-                    }
-                    added.append(r)
-                }
-            }
-            turn.ownTexts = added
-            self.annotate(turn)
-        }
-    }
-
-    /// The chat of the last `hours` before the current messages, newest kept when it is too long.
-    private func historyLines(before context: [String], hours: Double, maxChars: Int) -> [String] {
-        let current = Set(context)
-        let since = Date().addingTimeInterval(-hours * 3600)
-        var out: [String] = []
-        var chars = 0
-        for m in log.messages.reversed() where m.kind != .note && !m.text.isEmpty {
-            if let d = m.date, d < since { break }
-            if m.kind == .user, let sid = m.sentenceID, current.contains(sid) { continue }
-            let line = (m.kind == .user ? "User: " : "KI: ") + String(m.text.prefix(150))
-            if chars + line.count > maxChars { break }
-            chars += line.count
-            out.insert(line, at: 0)
-        }
-        return out
     }
 
     /// What you wrote in your last `n` messages: the AI does not say it straight back.
@@ -777,7 +600,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         return out
     }
 
-    private func meaningReplyStep(query: String, context: [String], token: Int, answered: String?, before: String?, turn: Turn) {
+    private func meaningReplyStep(query: String, context: [String], token: Int, answered: String?, before: String?) {
         do {
             let mem = SemanticMemory.shared
             guard token == self.replyToken else { return }
@@ -796,11 +619,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                                 (MeaningService.shared.lastError.map { ": \($0)" } ?? "."))
                 return
             }
-            var q = ChatViewController.average(vectors)!
-            // "what you mean" in the writing model's words helps to understand slang and emojis
-            if let iv = turn.intentVector, iv.count == q.count {
-                q = SemanticMemory.normalized(zip(q, iv).map { $0 + 0.6 * $1 })
-            }
+            let q = ChatViewController.average(vectors)!
             let situation = mem.situation(latest: q, previous: answered.flatMap { mem.vector($0) })
             let isQuestion = query.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
             let recalled = UserFacts.shared.recall(situation: q, now: Date())
@@ -813,29 +632,17 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             guard let result = mem.choose(message: query, messageVector: q, situation: situation,
                                           exclude: Set(context), isQuestion: isQuestion, date: Date(),
                                           remembered: [], recalled: recalled,
-                                          mood: turn.moodGuess, boundaries: boundaries, ownID: nil,
+                                          mood: nil, boundaries: boundaries, ownID: nil,
                                           recent: self.recentAISentences(5).union(self.recentUserSentences(10)),
                                           echo: vectors) else {
                 self.setTyping(false)
                 self.appendNote("Ich kenne noch keine Sätze, die ich sagen könnte. Schreib mir mehr.")
                 return
             }
-            turn.thoughtID = result.1.id
-            if turn.analysis != nil {
-                annotate(turn)
-            } else if WriterService.shared.isReady {
-                mem.annotate(thoughtID: result.1.id, mood: nil, intent: nil, remembered: [],
-                             writer: "Schreib-Modell liest im Hintergrund … (öffne den Gedanken gleich nochmal)")
-            } else {
-                mem.annotate(thoughtID: result.1.id, mood: nil, intent: nil, remembered: [],
-                             writer: "Schreib-Modell nicht geladen – keine Stimmung, keine Erinnerungen.")
-            }
             self.showReply(result.0, context: context, token: token, thoughtID: result.1.id) { [weak self] in
                 guard let self = self else { return }
                 if let img = self.engine.pickImage(query: query, contextIDs: context, date: Date()) {
                     self.showReply(img, context: context, token: token, completion: nil)
-                } else {
-                    self.flushQuestion()
                 }
             }
         }

@@ -14,8 +14,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         window.rootViewController = nav
         window.makeKeyAndVisible()
         self.window = window
-        _ = WriterService.shared.status   // picks up a running download
-        WriterService.shared.warmUp()
         UserFacts.dropProfile()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { SpeechManager.shared.warmUp() }
         return true
@@ -24,12 +22,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     /// "Open in Real AI" / AirDrop of a .gguf model file.
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
         guard url.pathExtension.lowercased() == "gguf" else { return false }
-        // the GGUF header names the architecture: "bert" = meaning model, anything else = writing model
-        if WriterService.isWriterFile(url) {
-            WriterService.shared.importModel(from: url)
-        } else {
-            MeaningService.shared.importModel(from: url)
-        }
+        MeaningService.shared.importModel(from: url)
         return true
     }
 
@@ -38,8 +31,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         if identifier == MeaningService.backgroundSessionID {
             MeaningService.shared.backgroundCompletion = completionHandler
             _ = MeaningService.shared.status   // recreates the session so it receives the events
-        } else if identifier == WriterService.backgroundSessionID {
-            WriterService.shared.backgroundCompletion = completionHandler
         } else {
             completionHandler()
         }
@@ -47,7 +38,6 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func applicationWillEnterForeground(_ application: UIApplication) {
         MeaningService.shared.indexAll()
-        _ = WriterService.shared.status
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {

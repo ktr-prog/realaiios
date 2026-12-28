@@ -58,9 +58,7 @@ final class FactsViewController: UITableViewController, UISearchResultsUpdating 
         tableView.tableHeaderView = nil
         if store.facts.isEmpty {
             let label = UILabel()
-            label.text = WriterService.shared.isReady
-                ? "Noch nichts gemerkt.\nErzähl einfach von dir – wie es dir geht, was du erlebt hast, was ansteht.\nDas Schreib-Modell fasst es hier kurz zusammen."
-                : "Noch nichts gemerkt.\nErinnerungen schreibt das Schreib-Modell. Lade es in den Einstellungen."
+            label.text = "Noch keine Erinnerungen.\nMit + kannst du selbst welche anlegen."
             label.numberOfLines = 0
             label.textAlignment = .center
             label.textColor = Theme.secondary

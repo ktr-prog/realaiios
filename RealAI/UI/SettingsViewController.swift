@@ -4,10 +4,9 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
 
     private let speech = SpeechManager.shared
     private let meaning = MeaningService.shared
-    private let writer = WriterService.shared
 
     private enum Section: Int, CaseIterable {
-        case model, writer, voice, chat, data, info
+        case model, voice, chat, data, info
     }
 
     init() {
@@ -24,7 +23,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
         Theme.style(tableView)
         NotificationCenter.default.addObserver(self, selector: #selector(modelChanged), name: MeaningService.didChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(voiceChanged), name: SpeechManager.didChange, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(writerChanged), name: WriterService.didChange, object: nil)
     }
 
     deinit {
@@ -34,23 +32,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     @objc private func modelChanged() {
         UIView.performWithoutAnimation {
             tableView.reloadSections(IndexSet(integer: Section.model.rawValue), with: .none)
-        }
-    }
-
-    @objc private func writerChanged() {
-        UIView.performWithoutAnimation {
-            tableView.reloadSections(IndexSet(integer: Section.writer.rawValue), with: .none)
-        }
-    }
-
-    private var writerStatusText: String {
-        switch writer.status {
-        case .notInBuild: return "Nicht im Build"
-        case .notDownloaded: return "Laden (\(WriterService.approxSize))"
-        case .downloading(let p): return "Lädt … \(Int(p * 100)) %"
-        case .importing: return "Wird importiert …"
-        case .ready: return "Bereit"
-        case .failed: return "Fehler – tippen"
         }
     }
 
@@ -100,7 +81,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
         case .model: return 4
-        case .writer: return 3
         case .voice: return 3
         case .chat: return 3
         case .data: return 4
@@ -111,7 +91,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch Section(rawValue: section)! {
         case .model: return "Bedeutungs-Modell"
-        case .writer: return "Schreib-Modell (Erinnerungen & Gedanken)"
         case .voice: return "Vorlesen"
         case .chat: return "Chat"
         case .data: return "Daten"
@@ -133,11 +112,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
                        "Was dabei passiert, siehst du im Tab 💭 Gedanken.\n\n" +
                        "Die Datei „\(MeaningService.fileName)“ liegt in der Dateien-App unter „Real AI“ und lässt sich per AirDrop teilen und hier importieren."
             }
-        case .writer:
-            if case .failed(let e) = writer.status { return e }
-            return "Das Schreib-Modell (\(WriterService.modelDescription)) liest jede Nachricht: wie es dir geht (auch aus Emojis), " +
-                   "was du meinst und was es sich merken sollte – kurz in eigenen Worten, sortiert nach Gefühlen, Erlebnissen, Terminen, Grenzen, Vorlieben und Personen. " +
-                   "Ohne dieses Modell merkt sich Real AI nichts. Datei „\(WriterService.fileName)“ in der Dateien-App."
         case .voice:
             if case .failed(let e) = speech.status { return e }
             return "Stimme: Supertonic 3, Männlich 3. Läuft komplett auf dem Gerät (Open-RAIL-M-Lizenz), die Sprache ist maschinell erzeugt. " +
@@ -179,18 +153,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             default:
                 cell.textLabel?.text = "Modell teilen (AirDrop, Dateien)"
                 cell.textLabel?.textColor = meaning.modelURL != nil ? Theme.accent : Theme.secondary
-            }
-        case .writer:
-            if indexPath.row == 0 {
-                cell.textLabel?.text = "Modell"
-                cell.detailTextLabel?.text = writerStatusText
-                cell.accessoryType = .disclosureIndicator
-            } else if indexPath.row == 1 {
-                cell.textLabel?.text = "Schreib-Modell testen"
-                cell.textLabel?.textColor = writer.isReady ? Theme.accent : Theme.secondary
-            } else {
-                cell.textLabel?.text = "Modell importieren (Dateien)"
-                cell.textLabel?.textColor = Theme.accent
             }
         case .voice:
             let rows = ["switch", "model", "test"]
@@ -241,7 +203,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             cell.textLabel?.text =
                 "Real AI antwortet nur mit Sätzen und Bildern, die du ihr gegeben hast, und lernt aus deinem Feedback. " +
                 "Alles bleibt auf diesem Gerät (Ordner „Real AI“ in der Dateien-App).\n\n" +
-                "Bedeutungs-Modell: multilingual-e5-small (MIT-Lizenz). Schreib-Modell: LFM2.5-350M von Liquid AI (LFM Open License v1.0). Beide laufen über llama.cpp. Stimme optional: Supertonic 3 von Supertone (Open-RAIL-M). " +
+                "Bedeutungs-Modell: multilingual-e5-small (MIT-Lizenz). Läuft über llama.cpp. Stimme optional: Supertonic 3 von Supertone (Open-RAIL-M). " +
                 "Idee und ursprüngliche Logik: „Real AI (text)“ von Oblivionburn."
             cell.selectionStyle = .none
         }
@@ -267,12 +229,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             case 2: importModel()
             case 3: shareModel(from: tableView.cellForRow(at: indexPath))
             default: break
-            }
-        case .writer:
-            switch indexPath.row {
-            case 0: writerTapped()
-            case 1: testWriter()
-            default: importModel()
             }
         case .voice:
             let rows = ["switch", "model", "test"]
@@ -344,7 +300,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
     }
 
     private func askName(title: String, current: String, save: @escaping (String) -> Void) {
-        let a = UIAlertController(title: title, message: "Das Schreib-Modell benutzt den Namen in Antworten, Erinnerungen und im Kalender.", preferredStyle: .alert)
+        let a = UIAlertController(title: title, message: "Wird in den Erinnerungen und im Kalender angezeigt.", preferredStyle: .alert)
         a.addTextField { f in
             f.text = current
             f.keyboardAppearance = .dark
@@ -356,86 +312,6 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
             self?.tableView.reloadData()
         })
         present(a, animated: true, completion: nil)
-    }
-
-    private func testWriter() {
-        guard writer.isReady else {
-            simpleAlert("Nicht bereit", "Lade zuerst das Schreib-Modell.")
-            return
-        }
-        let ask = UIAlertController(title: "Schreib-Modell testen", message: "Schreib einen Satz. Es wird nichts gespeichert.", preferredStyle: .alert)
-        ask.addTextField { f in
-            f.text = "Mir geht's heute echt mies 😢 übermorgen hab ich OP und voll Angst"
-            f.keyboardAppearance = .dark
-        }
-        ask.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
-        ask.addAction(UIAlertAction(title: "Testen", style: .default) { [weak self, weak ask] _ in
-            guard let self = self else { return }
-            let text = ask?.textFields?.first?.text ?? ""
-            let wait = UIAlertController(title: "Schreib-Modell liest …", message: nil, preferredStyle: .alert)
-            self.present(wait, animated: true, completion: nil)
-            MemoryWriter.shared.analyze(message: text, now: Date()) { [weak self] a in
-                var msg = String(format: "%.1f Sekunden\n\n", a.seconds)
-                if let e = a.error { msg += "⚠️ \(e)\n\n" }
-                if let m = a.mood { msg += "Stimmung: \(m)\n" }
-                if let i = a.intent { msg += "Anliegen: \(i)\n" }
-                for r in a.replies { msg += "Antwortmöglichkeit: \(r)\n" }
-                if let q = a.question { msg += "Rückfrage: \(q)\n" }
-                for n in a.notes { msg += "\(UserFacts.icons[n.category] ?? "•") \(n.category): \(n.text)\n" }
-                for r in a.rejected { msg += r + "\n" }
-                msg += "\nRohausgabe:\n" + (a.raw.isEmpty ? "(leer)" : a.raw)
-                wait.dismiss(animated: true) {
-                    let r = UIAlertController(title: "Ergebnis", message: msg, preferredStyle: .alert)
-                    r.addAction(UIAlertAction(title: "Kopieren", style: .default) { _ in UIPasteboard.general.string = msg })
-                    r.addAction(UIAlertAction(title: "OK", style: .cancel, handler: nil))
-                    self?.present(r, animated: true, completion: nil)
-                }
-            }
-        })
-        present(ask, animated: true, completion: nil)
-    }
-
-    private func writerTapped() {
-        switch writer.status {
-        case .notInBuild:
-            simpleAlert("Nicht verfügbar", "Dieser Build enthält llama.cpp nicht.")
-        case .importing:
-            simpleAlert("Import läuft", "Bitte warten, die Datei wird kopiert.")
-        case .notDownloaded:
-            let a = UIAlertController(title: "Schreib-Modell laden?",
-                                      message: "\(WriterService.modelDescription), \(WriterService.approxSize) von Hugging Face. Der Download läuft auch weiter, wenn die App geschlossen ist.",
-                                      preferredStyle: .alert)
-            a.addAction(UIAlertAction(title: "Laden", style: .default) { [weak self] _ in self?.writer.startDownload() })
-            a.addAction(UIAlertAction(title: "Abbrechen", style: .cancel, handler: nil))
-            present(a, animated: true, completion: nil)
-        case .downloading:
-            let a = UIAlertController(title: "Download pausieren?", message: "Er kann später fortgesetzt werden.", preferredStyle: .alert)
-            a.addAction(UIAlertAction(title: "Pausieren", style: .destructive) { [weak self] _ in self?.writer.cancelDownload() })
-            a.addAction(UIAlertAction(title: "Weiter laden", style: .cancel, handler: nil))
-            present(a, animated: true, completion: nil)
-        case .failed(let e):
-            let a = UIAlertController(title: "Fehler", message: e, preferredStyle: .alert)
-            if writer.modelURL == nil {
-                a.addAction(UIAlertAction(title: "Erneut laden", style: .default) { [weak self] _ in self?.writer.startDownload() })
-            } else {
-                a.addAction(UIAlertAction(title: "Nochmal versuchen", style: .default) { [weak self] _ in self?.writer.retry() })
-                a.addAction(UIAlertAction(title: "Modell löschen", style: .destructive) { [weak self] _ in self?.writer.deleteModel() })
-            }
-            a.addAction(UIAlertAction(title: "Schließen", style: .cancel, handler: nil))
-            present(a, animated: true, completion: nil)
-        case .ready:
-            let a = UIAlertController(title: "Schreib-Modell", message: "Installiert. \(UserFacts.shared.facts.count) Erinnerungen.", preferredStyle: .alert)
-            a.addAction(UIAlertAction(title: "Teilen (AirDrop, Dateien)", style: .default) { [weak self] _ in
-                guard let self = self else { return }
-                let sheet = UIActivityViewController(activityItems: self.writer.shareURLs, applicationActivities: nil)
-                sheet.popoverPresentationController?.sourceView = self.view
-                sheet.popoverPresentationController?.sourceRect = self.view.bounds
-                self.present(sheet, animated: true, completion: nil)
-            })
-            a.addAction(UIAlertAction(title: "Modell löschen", style: .destructive) { [weak self] _ in self?.writer.deleteModel() })
-            a.addAction(UIAlertAction(title: "OK", style: .cancel, handler: nil))
-            present(a, animated: true, completion: nil)
-        }
     }
 
     private func importModel() {
@@ -450,7 +326,7 @@ final class SettingsViewController: UITableViewController, UIDocumentPickerDeleg
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
-        if WriterService.isWriterFile(url) { writer.importModel(from: url) } else { meaning.importModel(from: url) }
+        meaning.importModel(from: url)
     }
 
     private func shareModel(from cell: UIView?) {
